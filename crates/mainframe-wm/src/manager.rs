@@ -1,9 +1,10 @@
 use crate::layout::LayoutTree;
 use crate::monitor::enumerate_monitors;
 use crate::win32::{
-    apply_dwm_focus_style, apply_window_rect, enumerate_user_windows, focus_window,
-    get_cursor_pos, get_foreground_hwnd, is_fullscreen_on_monitor, is_valid_hwnd,
-    set_window_workspace_visible,
+    SavedFullscreenState, apply_dwm_focus_style, apply_window_rect, enter_true_fullscreen,
+    enumerate_user_windows, exit_true_fullscreen, focus_window, get_cursor_pos,
+    get_foreground_hwnd, get_monitor_id_at_point, get_root_window_at_point,
+    is_fullscreen_on_monitor, is_valid_hwnd, set_window_workspace_visible,
 };
 use mainframe_core::{
     Direction, LayoutMode, MainframeConfig, ManagedWindow, MonitorId, MonitorInfo,
@@ -21,6 +22,7 @@ pub enum WmCommand {
     ToggleLayoutMode,
     ToggleLayoutModeOnMonitor(MonitorId),
     ToggleFocusedFloating,
+    ToggleFullscreen,
     ToggleLinkMonitors,
     ExpectWindowOnCursorMonitor,
     Focus(Direction),
@@ -51,6 +53,15 @@ pub struct WmSnapshot {
     pub window_count: usize,
 }
 
+#[derive(Debug, Clone)]
+struct ManualFullscreenEntry {
+    saved: SavedFullscreenState,
+    monitor_id: MonitorId,
+    profile: WorkspaceProfile,
+    space: SpaceId,
+    was_floating: bool,
+}
+
 pub struct WindowManager {
     pub config: MainframeConfig,
     pub profile: WorkspaceProfile,
@@ -61,6 +72,7 @@ pub struct WindowManager {
     pub trees: HashMap<(MonitorId, WorkspaceProfile, SpaceId), LayoutTree>,
     pub windows: HashMap<isize, ManagedWindow>,
     pub fullscreen_monitors: HashSet<MonitorId>,
+    manual_fullscreen: HashMap<isize, ManualFullscreenEntry>,
     pub focused_hwnd: Option<isize>,
     pub ignored_hwnds: Vec<isize>,
     pub pending_spawn: Option<(MonitorId, Instant)>,
@@ -84,6 +96,7 @@ impl WindowManager {
             trees: HashMap::new(),
             windows: HashMap::new(),
             fullscreen_monitors: HashSet::new(),
+            manual_fullscreen: HashMap::new(),
             focused_hwnd: get_foreground_hwnd(),
             ignored_hwnds: Vec::new(),
             pending_spawn: None,
@@ -96,12 +109,82 @@ impl WindowManager {
 
     /// Detects the monitor currently under the mouse cursor, falling back to focused window monitor.
     pub fn target_monitor_id(&self) -> Option<MonitorId> {
-        if let Some((cx, cy)) = get_cursor_pos()
-            && let Some(mon) = self.monitors.iter().find(|m| m.bounds.contains(cx, cy))
-        {
-            return Some(mon.id);
+        if let Some((cx, cy)) = get_cursor_pos() {
+            if let Some(mon) = self.monitors.iter().find(|m| m.bounds.contains(cx, cy)) {
+                return Some(mon.id);
+            }
+            if let Some(hmon_id) = get_monitor_id_at_point(cx, cy)
+                && self.monitors.iter().any(|m| m.id == hmon_id)
+            {
+                return Some(hmon_id);
+            }
         }
         self.focused_monitor_id()
+    }
+
+    fn visible_windows_on(&self, mid: MonitorId, space: SpaceId) -> Vec<isize> {
+        self.windows
+            .iter()
+            .filter(|&(_, w)| w.monitor_id == mid && w.profile == self.profile && w.space == space)
+            .map(|(h, _)| *h)
+            .collect()
+    }
+
+    /// Resolves the target window strictly on the monitor currently under the mouse cursor.
+    pub fn target_window_on_cursor_monitor(&self) -> Option<(isize, MonitorId)> {
+        let mid = self.target_monitor_id()?;
+        let space = self.active_space.get(&mid).copied().unwrap_or(1);
+
+        if let Some((cx, cy)) = get_cursor_pos()
+            && let Some(hovered) = get_root_window_at_point(cx, cy, &self.ignored_hwnds)
+            && let Some(win) = self.windows.get(&hovered)
+            && win.monitor_id == mid
+            && win.profile == self.profile
+            && win.space == space
+        {
+            return Some((hovered, mid));
+        }
+
+        if let Some(hwnd) = self.focused_hwnd
+            && let Some(win) = self.windows.get(&hwnd)
+            && win.monitor_id == mid
+            && win.profile == self.profile
+            && win.space == space
+        {
+            return Some((hwnd, mid));
+        }
+
+        let key = (mid, self.profile, space);
+        if let Some(tree) = self.trees.get(&key)
+            && let Some(first) = tree.windows().into_iter().next()
+        {
+            return Some((first, mid));
+        }
+
+        self.visible_windows_on(mid, space)
+            .into_iter()
+            .next()
+            .map(|h| (h, mid))
+    }
+
+    fn focus_active_monitor_window(&mut self, mid: MonitorId) {
+        let space = self.active_space.get(&mid).copied().unwrap_or(1);
+        let already_on_target = self
+            .focused_hwnd
+            .and_then(|h| self.windows.get(&h))
+            .is_some_and(|w| w.monitor_id == mid && w.profile == self.profile && w.space == space);
+        if already_on_target {
+            return;
+        }
+        let next = self
+            .trees
+            .get(&(mid, self.profile, space))
+            .and_then(|t| t.windows().into_iter().next())
+            .or_else(|| self.visible_windows_on(mid, space).into_iter().next());
+        if let Some(h) = next {
+            focus_window(h);
+            self.focused_hwnd = Some(h);
+        }
     }
 
     pub fn focused_monitor_id(&self) -> Option<MonitorId> {
@@ -140,6 +223,7 @@ impl WindowManager {
                 self.profile = self.profile.toggle();
                 info!(profile = ?self.profile, "Swapped Dual-Workspace profile");
                 self.apply_workspace_visibility();
+                self.refresh_fullscreen_states();
                 self.retile_all();
                 true
             }
@@ -170,14 +254,24 @@ impl WindowManager {
                     }
                     self.apply_workspace_visibility();
                 }
+                self.refresh_fullscreen_states();
                 self.retile_all();
                 info!(linked = self.link_monitors, "Toggled dual-screen workspace link");
                 true
             }
             WmCommand::ToggleFocusedFloating => {
-                let Some(hwnd) = self.focused_hwnd else {
+                let Some((hwnd, _)) = self.target_window_on_cursor_monitor() else {
                     return false;
                 };
+                if let Some(entry) = self.manual_fullscreen.remove(&hwnd) {
+                    exit_true_fullscreen(
+                        hwnd,
+                        &entry.saved,
+                        self.profile,
+                        self.config.active_border_highlight,
+                        self.focused_hwnd == Some(hwnd),
+                    );
+                }
                 let Some(win) = self.windows.get_mut(&hwnd) else {
                     return false;
                 };
@@ -192,9 +286,11 @@ impl WindowManager {
                 } else {
                     tree.insert(hwnd, orient);
                 }
+                self.refresh_fullscreen_states();
                 self.retile_monitor(mid);
                 true
             }
+            WmCommand::ToggleFullscreen => self.toggle_fullscreen_on_cursor_monitor(),
             WmCommand::Focus(dir) => self.focus_neighbor(dir),
             WmCommand::Swap(dir) => self.swap_neighbor(dir),
             WmCommand::SwitchSpace(space) => {
@@ -204,7 +300,11 @@ impl WindowManager {
                         self.active_space.insert(mon.id, space);
                     }
                     self.apply_workspace_visibility();
+                    self.refresh_fullscreen_states();
                     self.retile_all();
+                    if let Some(mid) = self.target_monitor_id() {
+                        self.focus_active_monitor_window(mid);
+                    }
                     true
                 } else {
                     let Some(mid) = self.target_monitor_id() else {
@@ -212,7 +312,9 @@ impl WindowManager {
                     };
                     self.active_space.insert(mid, space);
                     self.apply_workspace_visibility();
+                    self.refresh_fullscreen_states();
                     self.retile_monitor(mid);
+                    self.focus_active_monitor_window(mid);
                     true
                 }
             }
@@ -223,24 +325,37 @@ impl WindowManager {
                         self.active_space.insert(mon.id, space);
                     }
                     self.apply_workspace_visibility();
+                    self.refresh_fullscreen_states();
                     self.retile_all();
                 } else {
                     self.active_space.insert(mid, space);
                     self.apply_workspace_visibility();
+                    self.refresh_fullscreen_states();
                     self.retile_monitor(mid);
                 }
+                self.focus_active_monitor_window(mid);
                 true
             }
             WmCommand::MoveFocusedToSpace(space) => {
-                let Some(hwnd) = self.focused_hwnd else {
+                let space = space.clamp(1, 9);
+                let cursor_mid = self.target_monitor_id();
+                let hwnd = self
+                    .target_window_on_cursor_monitor()
+                    .map(|(h, _)| h)
+                    .or(self.focused_hwnd);
+                let Some(hwnd) = hwnd else {
                     return false;
                 };
-                let space = space.clamp(1, 9);
-                let dest_mid_opt = if self.link_monitors {
-                    None
-                } else {
-                    self.target_monitor_id()
-                };
+                if let Some(entry) = self.manual_fullscreen.remove(&hwnd) {
+                    exit_true_fullscreen(
+                        hwnd,
+                        &entry.saved,
+                        self.profile,
+                        self.config.active_border_highlight,
+                        false,
+                    );
+                }
+                let dest_mid_opt = if self.link_monitors { None } else { cursor_mid };
                 let Some(win) = self.windows.get_mut(&hwnd) else {
                     return false;
                 };
@@ -264,6 +379,7 @@ impl WindowManager {
                         .insert(hwnd, orient);
                 }
                 self.apply_workspace_visibility();
+                self.refresh_fullscreen_states();
                 self.retile_monitor(old_mid);
                 if dest_mid != old_mid {
                     self.retile_monitor(dest_mid);
@@ -316,6 +432,7 @@ impl WindowManager {
 
         let mut changed = !to_remove.is_empty();
         for hwnd in to_remove {
+            self.manual_fullscreen.remove(&hwnd);
             if let Some(win) = self.windows.remove(&hwnd) {
                 let key = (win.monitor_id, win.profile, win.space);
                 if let Some(tree) = self.trees.get_mut(&key) {
@@ -334,16 +451,18 @@ impl WindowManager {
             if let Some(existing) = self.windows.get_mut(&w.hwnd) {
                 if existing.title != w.title {
                     existing.title = w.title;
-                    changed = true;
                 }
                 existing.rect = w.rect;
                 continue;
             }
 
             let mut routed_to_cursor_mon = false;
-            if let Some((target_mid, _)) = self.pending_spawn.take() {
+            if let Some((target_mid, _)) = self.pending_spawn {
                 mon_id = target_mid;
                 routed_to_cursor_mon = true;
+                if !w.is_popup_or_dialog {
+                    self.pending_spawn = None;
+                }
             }
             let active = self.active_space.get(&mon_id).copied().unwrap_or(1);
 
@@ -353,17 +472,23 @@ impl WindowManager {
                     .should_auto_float(&w.process_name, &w.class_name, &w.title);
 
             let mut final_rect = w.rect;
-            if routed_to_cursor_mon && auto_float
+            if routed_to_cursor_mon
                 && let Some(mon) = self.monitors.iter().find(|m| m.id == mon_id)
             {
-                let (mcx, mcy) = mon.bounds.center();
-                final_rect = Rect::new(
-                    mcx - w.rect.width / 2,
-                    mcy - w.rect.height / 2,
-                    w.rect.width,
-                    w.rect.height,
-                );
+                if auto_float {
+                    let (mcx, mcy) = mon.bounds.center();
+                    final_rect = Rect::new(
+                        mcx - w.rect.width / 2,
+                        mcy - w.rect.height / 2,
+                        w.rect.width,
+                        w.rect.height,
+                    );
+                } else {
+                    final_rect = mon.tiling_area(self.reserve_for_monitor(mon), self.config.outer_gap);
+                }
                 apply_window_rect(w.hwnd, final_rect);
+                focus_window(w.hwnd);
+                self.focused_hwnd = Some(w.hwnd);
             }
 
             let managed = ManagedWindow {
@@ -385,13 +510,17 @@ impl WindowManager {
                     .entry(key)
                     .or_insert_with(|| LayoutTree::new(orient))
                     .insert(w.hwnd, orient);
+                changed = true;
             }
             debug!(hwnd = w.hwnd, title = %managed.title, auto_float, mon_id, "Managed new window");
             self.windows.insert(w.hwnd, managed);
-            changed = true;
         }
 
+        let prev_fs = self.fullscreen_monitors.clone();
         self.refresh_fullscreen_states();
+        if prev_fs != self.fullscreen_monitors {
+            changed = true;
+        }
 
         if changed {
             self.retile_all();
@@ -447,21 +576,128 @@ impl WindowManager {
         }
     }
 
-    pub fn restore_all_cloaked(&self) {
+    pub fn restore_all_cloaked(&mut self) {
+        self.restore_all_fullscreen();
         for &hwnd in self.windows.keys() {
             set_window_workspace_visible(hwnd, true);
         }
     }
 
+    pub fn restore_all_fullscreen(&mut self) {
+        let entries: Vec<(isize, ManualFullscreenEntry)> = self.manual_fullscreen.drain().collect();
+        for (hwnd, entry) in entries {
+            exit_true_fullscreen(
+                hwnd,
+                &entry.saved,
+                self.profile,
+                self.config.active_border_highlight,
+                self.focused_hwnd == Some(hwnd),
+            );
+        }
+        self.fullscreen_monitors.clear();
+    }
+
+    fn toggle_fullscreen_on_cursor_monitor(&mut self) -> bool {
+        let Some(cursor_mid) = self.target_monitor_id() else {
+            return false;
+        };
+        let active_space = self.active_space.get(&cursor_mid).copied().unwrap_or(1);
+
+        // If any window on this monitor's active space is already in manual fullscreen, toggle it OFF.
+        let existing_fs_hwnd = self
+            .manual_fullscreen
+            .iter()
+            .find(|&(&h, e)| {
+                e.monitor_id == cursor_mid
+                    && e.profile == self.profile
+                    && e.space == active_space
+                    && is_valid_hwnd(h)
+            })
+            .map(|(h, _)| *h);
+
+        let target = existing_fs_hwnd.or_else(|| self.target_window_on_cursor_monitor().map(|(h, _)| h));
+        let Some(hwnd) = target else {
+            return false;
+        };
+
+        if let Some(entry) = self.manual_fullscreen.remove(&hwnd) {
+            exit_true_fullscreen(
+                hwnd,
+                &entry.saved,
+                self.profile,
+                self.config.active_border_highlight,
+                self.focused_hwnd == Some(hwnd),
+            );
+            if !entry.was_floating {
+                let orient = self.monitor_orientation(entry.monitor_id);
+                let key = (entry.monitor_id, entry.profile, entry.space);
+                self.trees
+                    .entry(key)
+                    .or_insert_with(|| LayoutTree::new(orient))
+                    .insert(hwnd, orient);
+            }
+            if let Some(win) = self.windows.get_mut(&hwnd) {
+                win.floating = entry.was_floating;
+            }
+            self.refresh_fullscreen_states();
+            self.retile_monitor(entry.monitor_id);
+            info!(hwnd, mon = entry.monitor_id, "Exited true borderless fullscreen");
+            return true;
+        }
+
+        let Some(mon) = self.monitors.iter().find(|m| m.id == cursor_mid).cloned() else {
+            return false;
+        };
+        let Some(saved) = enter_true_fullscreen(hwnd, mon.bounds) else {
+            return false;
+        };
+        let was_floating = self.windows.get(&hwnd).map(|w| w.floating).unwrap_or(false);
+        let win_space = self
+            .windows
+            .get(&hwnd)
+            .map(|w| w.space)
+            .unwrap_or(active_space);
+        let key = (cursor_mid, self.profile, win_space);
+        if let Some(tree) = self.trees.get_mut(&key) {
+            tree.remove(hwnd);
+        }
+        self.manual_fullscreen.insert(
+            hwnd,
+            ManualFullscreenEntry {
+                saved,
+                monitor_id: cursor_mid,
+                profile: self.profile,
+                space: win_space,
+                was_floating,
+            },
+        );
+        self.focused_hwnd = Some(hwnd);
+        self.refresh_fullscreen_states();
+        info!(hwnd, mon = cursor_mid, "Entered true borderless fullscreen");
+        true
+    }
+
     fn refresh_fullscreen_states(&mut self) {
         self.fullscreen_monitors.clear();
+        self.manual_fullscreen.retain(|&h, _| is_valid_hwnd(h));
+        for entry in self.manual_fullscreen.values() {
+            let active = self.active_space.get(&entry.monitor_id).copied().unwrap_or(1);
+            if entry.profile == self.profile && entry.space == active {
+                self.fullscreen_monitors.insert(entry.monitor_id);
+            }
+        }
         if !self.config.auto_bypass_fullscreen_games {
             return;
         }
         for mon in &self.monitors {
+            if self.fullscreen_monitors.contains(&mon.id) {
+                continue;
+            }
+            let active = self.active_space.get(&mon.id).copied().unwrap_or(1);
             for (&hwnd, win) in &self.windows {
                 if win.monitor_id == mon.id
                     && win.profile == self.profile
+                    && win.space == active
                     && is_fullscreen_on_monitor(
                         windows::Win32::Foundation::HWND(hwnd as *mut std::ffi::c_void),
                         mon,
@@ -519,14 +755,22 @@ impl WindowManager {
     }
 
     fn focus_neighbor(&mut self, dir: Direction) -> bool {
-        let Some(hwnd) = self.focused_hwnd else {
+        let Some((hwnd, mid)) = self.target_window_on_cursor_monitor() else {
             return false;
         };
-        let Some(win) = self.windows.get(&hwnd) else {
-            return false;
-        };
-        let mid = win.monitor_id;
-        let space = win.space;
+        let space = self.active_space.get(&mid).copied().unwrap_or(1);
+        // If focus was previously on a different monitor than where the mouse currently sits,
+        // focus the cursor monitor's active window directly first!
+        if self.focused_hwnd != Some(hwnd)
+            && self
+                .focused_hwnd
+                .and_then(|h| self.windows.get(&h))
+                .is_none_or(|w| w.monitor_id != mid)
+        {
+            focus_window(hwnd);
+            self.focused_hwnd = Some(hwnd);
+            return true;
+        }
         let Some(mon) = self.monitors.iter().find(|m| m.id == mid) else {
             return false;
         };
@@ -544,14 +788,10 @@ impl WindowManager {
     }
 
     fn swap_neighbor(&mut self, dir: Direction) -> bool {
-        let Some(hwnd) = self.focused_hwnd else {
+        let Some((hwnd, mid)) = self.target_window_on_cursor_monitor() else {
             return false;
         };
-        let Some(win) = self.windows.get(&hwnd) else {
-            return false;
-        };
-        let mid = win.monitor_id;
-        let space = win.space;
+        let space = self.active_space.get(&mid).copied().unwrap_or(1);
         let Some(mon) = self.monitors.iter().find(|m| m.id == mid) else {
             return false;
         };

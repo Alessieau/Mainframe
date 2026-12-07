@@ -11,6 +11,7 @@ pub enum HotkeyAction {
     ToggleProfile,
     ToggleLayoutMode,
     ToggleWindowFloating,
+    ToggleFullscreen,
     ToggleLinkMonitors,
     Focus(Direction),
     Swap(Direction),
@@ -93,5 +94,10 @@ mod tests {
         assert!(m2.contains(MOD_WIN));
         assert!(m2.contains(MOD_SHIFT));
         assert_eq!(k2, VK_LEFT);
+
+        let (m3, k3) = parse_hotkey("Win+Shift+F").unwrap();
+        assert!(m3.contains(MOD_WIN));
+        assert!(m3.contains(MOD_SHIFT));
+        assert_eq!(k3, VIRTUAL_KEY(b'F' as u16));
     }
 }

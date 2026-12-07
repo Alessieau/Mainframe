@@ -16,6 +16,7 @@ pub enum BuiltInCommand {
     ToggleProfile,
     ToggleLayoutMode,
     ToggleFocusedFloating,
+    ToggleFullscreen,
     LaunchTerminal,
     PowerHighPerformance,
     PowerBalanced,
@@ -108,6 +109,11 @@ fn builtin_entries() -> Vec<PaletteEntry> {
             name: "Toggle Active Window Floating".into(),
             category: "WM".into(),
             target: PaletteTarget::Command(BuiltInCommand::ToggleFocusedFloating),
+        },
+        PaletteEntry {
+            name: "Toggle True Fullscreen (Win+Shift+F)".into(),
+            category: "WM".into(),
+            target: PaletteTarget::Command(BuiltInCommand::ToggleFullscreen),
         },
         PaletteEntry {
             name: "Launch Terminal / WSL2".into(),

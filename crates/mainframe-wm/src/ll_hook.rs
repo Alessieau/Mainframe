@@ -181,7 +181,12 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
         }
 
         if is_down {
-            let win_held = state.win_down || is_vk_down(VK_LWIN) || is_vk_down(VK_RWIN);
+            let phys_win = is_vk_down(VK_LWIN) || is_vk_down(VK_RWIN);
+            if !phys_win {
+                state.win_down = false;
+                state.win_combo_consumed = false;
+            }
+            let win_held = phys_win;
             let ctrl_held =
                 is_vk_down(VK_CONTROL) || is_vk_down(VK_LCONTROL) || is_vk_down(VK_RCONTROL);
             let alt_held = is_vk_down(VK_MENU) || is_vk_down(VK_LMENU) || is_vk_down(VK_RMENU);

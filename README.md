@@ -43,6 +43,7 @@ cargo build --release --bin mainframe
 | `Win + 1..9` | Switch workspace (`1–9`) on active/linked displays |
 | `Win + Shift + 1..9` | Move focused window to workspace `1–9` |
 | `Win + Shift + Space` / `Win + F` | Toggle Tiling/Floating layout / focused window |
+| `Win + Shift + F` | Toggle true borderless fullscreen on active/cursor display |
 | `Win + Arrows` / `Win + Shift + Arrows` | Focus / swap tiled windows |
 | `Win + Shift + M` | Link / unlink multi-monitor workspaces |
 | `Win + Shift + W` | Toggle **FORGE** / **CLOUD (WSL2)** profile |

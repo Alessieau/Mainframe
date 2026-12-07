@@ -72,7 +72,7 @@ struct BarUniforms {
     ctrl_hover: vec4<f32>,   // h_net, h_bt, h_wall, h_disp
     ctrl_hover2: vec4<f32>,  // h_pwr0, h_pwr1, h_pwr2, h_audio
     clock_rect: vec4<f32>,
-    right_fx: vec4<f32>,     // hover_clock, net_is_wifi, 0, 0
+    right_fx: vec4<f32>,     // hover_clock, net_is_wifi, press_zone (0..3), pwr_pop
     greeting_fx: vec4<f32>,  // kind (0=none, 1=hello, 2=goodbye), alpha, draw_progress, glow_boost
 }
 
@@ -439,14 +439,15 @@ fn shade_smoked_glass(
     audio_shimmer: f32,
     champagne_edge: f32,
     opacity: f32,
+    hero_lift: f32,
 ) -> vec4<f32> {
     let px = u.scale;
-    // Soft ambient + lower drop shadow so capsules float naturally above desktop surfaces
-    let s_amb = exp(-max(dist - 0.5 * px, 0.0) / (7.5 * px)) * 0.28 * smoothstep(22.0 * px, 0.0, max(dist, 0.0));
-    let s_drop = exp(-max(drop_dist, 0.0) / (9.0 * px)) * 0.24 * smoothstep(26.0 * px, 0.0, max(drop_dist, 0.0));
-    let shadow_alpha = clamp(max(s_amb, s_drop), 0.0, 0.42);
+    // Soft ambient + lower drop shadow so capsules float organically above the wallpaper
+    let s_amb = exp(-max(dist - 0.5 * px, 0.0) / (8.5 * px)) * 0.22 * smoothstep(24.0 * px, 0.0, max(dist, 0.0));
+    let s_drop = exp(-max(drop_dist, 0.0) / (10.5 * px)) * (0.20 + hero_lift * 0.05) * smoothstep(28.0 * px, 0.0, max(drop_dist, 0.0));
+    let shadow_alpha = clamp(max(s_amb, s_drop), 0.0, 0.36);
 
-    let fill_mask = 1.0 - smoothstep(-0.55 * px, 0.55 * px, dist);
+    let fill_mask = 1.0 - smoothstep(-0.52 * px, 0.52 * px, dist);
     if fill_mask <= 0.0005 && shadow_alpha <= 0.0005 {
         return vec4<f32>(0.0);
     }
@@ -454,29 +455,33 @@ fn shade_smoked_glass(
     let local = (p - center) / max(half_size, vec2<f32>(1.0));
     let top_factor = clamp(0.5 - local.y * 0.5, 0.0, 1.0);
 
-    // Core Deep Graphite (#101114) to Translucent Surface (#17181D) internal depth
-    var surface = mix(GRAPHITE_DEEP, GRAPHITE_SURFACE, pow(top_factor, 1.55));
-    surface += vec3<f32>(0.0022, 0.0024, 0.0030) * hover_boost;
+    // Architectural Smoked Glass (#0E0F13 lower -> #181A20 frosted upper surface; subtle lift on Island centerpiece)
+    let deep_base = vec3<f32>(0.0038, 0.0041, 0.0053) + vec3<f32>(0.0008, 0.0008, 0.0011) * hero_lift;
+    let top_base = vec3<f32>(0.0082, 0.0088, 0.0118) + vec3<f32>(0.0020, 0.0021, 0.0028) * hero_lift;
+    var surface = mix(deep_base, top_base, pow(top_factor, 1.45));
+    surface += vec3<f32>(0.0018, 0.0020, 0.0026) * hover_boost;
 
-    // Gentle frosted interior depth + optional restrained cover-art reflection
-    let radial = exp(-dot(local * vec2<f32>(0.72, 1.15), local * vec2<f32>(0.72, 1.15)) * 1.55);
-    let inner_cool = vec3<f32>(0.018, 0.020, 0.025);
-    let tint_mix = mix(inner_cool, u.accent_tint.rgb * 0.14, u.accent_tint.w * 0.55);
-    surface += tint_mix * radial * (0.45 + audio_shimmer * 0.65);
+    // Gentle frosted interior depth + restrained cover-art reflection
+    let radial = exp(-dot(local * vec2<f32>(0.68, 1.10), local * vec2<f32>(0.68, 1.10)) * 1.45);
+    let inner_cool = vec3<f32>(0.012, 0.014, 0.018) * (1.0 + hero_lift * 0.45);
+    let tint_mix = mix(inner_cool, u.accent_tint.rgb * 0.11, u.accent_tint.w * 0.45 * hero_lift);
+    surface += tint_mix * radial * (0.35 + audio_shimmer * 0.55);
 
-    // Overhead subtle top specular glass glint (fades cleanly before vertical walls)
-    let top_glint = smoothstep(-0.2, 0.96, top_factor) * smoothstep(-3.2 * px, -0.4 * px, dist) * (1.0 - smoothstep(-0.4 * px, 0.3 * px, dist));
-    let rim_mask = smoothstep(-1.1 * px, -0.15 * px, dist) * (1.0 - smoothstep(-0.15 * px, 0.35 * px, dist));
-
-    let base_rim = mix(vec3<f32>(0.10, 0.105, 0.12), COOL_WHITE * 0.36, pow(top_factor, 1.65));
-    let accent_rim = mix(base_rim, CHAMPAGNE * 0.55, clamp(champagne_edge, 0.0, 1.0) * 0.65);
-    let rim_strength = mix(0.08, 0.22 + hover_boost * 0.10 + audio_shimmer * 0.16, pow(top_factor, 1.4));
+    // Directional top-lit hairline rim (virtually disappears on bottom edge to avoid "grey outline" loop)
+    let rim_mask = smoothstep(-0.88 * px, -0.10 * px, dist) * (1.0 - smoothstep(-0.10 * px, 0.30 * px, dist));
+    let rim_top_falloff = pow(top_factor, 2.25);
+    let base_rim = mix(vec3<f32>(0.025, 0.027, 0.033), COOL_WHITE * 0.25, rim_top_falloff);
+    let accent_rim = mix(base_rim, CHAMPAGNE * 0.48, clamp(champagne_edge, 0.0, 1.0) * 0.55);
+    let rim_strength = mix(0.012, 0.115 + hero_lift * 0.025 + hover_boost * 0.06 + audio_shimmer * 0.10, rim_top_falloff);
     surface = mix(surface, accent_rim, rim_mask * rim_strength);
-    surface += COOL_WHITE * (top_glint * (0.045 + audio_shimmer * 0.07));
 
-    let fill_alpha = clamp(opacity, 0.86, 0.96);
+    // Whisper overhead glass glint (strictly confined to the upper lip, never plastic)
+    let top_glint = smoothstep(0.45, 0.98, top_factor) * smoothstep(-2.4 * px, -0.30 * px, dist) * (1.0 - smoothstep(-0.30 * px, 0.25 * px, dist));
+    surface += COOL_WHITE * (top_glint * (0.024 + hero_lift * 0.012 + audio_shimmer * 0.045));
+
+    let fill_alpha = clamp(opacity * mix(0.84, 0.89, hero_lift), 0.78, 0.92);
     let total_alpha = clamp(max(shadow_alpha, fill_mask * fill_alpha), 0.0, 1.0);
-    let final_rgb = mix(vec3<f32>(0.0012, 0.0013, 0.0018), surface, fill_mask);
+    let final_rgb = mix(vec3<f32>(0.0010, 0.0011, 0.0015), surface, fill_mask);
     return vec4<f32>(final_rgb * total_alpha, total_alpha);
 }
 
@@ -500,18 +505,20 @@ fn overlay_pill(
         return base;
     }
     let top_f = clamp(0.5 - ((p.y - rect.y) / max(rect.w, 1.0)) * 0.5, 0.0, 1.0);
-    let shaded_fill = fill_col * (0.92 + 0.16 * top_f);
-    let rim = smoothstep(-1.05 * px, -0.15 * px, d) * (1.0 - smoothstep(-0.15 * px, 0.30 * px, d));
-    let col = mix(shaded_fill, rim_col, rim * rim_strength * (0.45 + 0.55 * top_f));
+    let shaded_fill = fill_col * (0.94 + 0.12 * top_f);
+    let rim = smoothstep(-0.90 * px, -0.10 * px, d) * (1.0 - smoothstep(-0.10 * px, 0.25 * px, d));
+    let rim_falloff = 0.22 + 0.78 * pow(top_f, 1.6);
+    let col = mix(shaded_fill, rim_col, rim * rim_strength * rim_falloff);
     let a = mask * alpha;
     return vec4<f32>(base.rgb * (1.0 - a) + col * a, max(base.a, a));
 }
 
 fn draw_hairline_sep(base: vec4<f32>, p: vec2<f32>, x: f32, y: f32, half_h: f32) -> vec4<f32> {
     let px = u.scale;
-    let d = sd_round_box(p, vec2<f32>(x, y), vec2<f32>(0.45 * px, half_h), 0.4 * px);
-    let m = 1.0 - smoothstep(-0.4 * px, 0.4 * px, d);
-    return vec4<f32>(base.rgb + vec3<f32>(0.065, 0.068, 0.080) * m * base.a, base.a);
+    let d = sd_round_box(p, vec2<f32>(x, y), vec2<f32>(0.34 * px, half_h), 0.3 * px);
+    let m = 1.0 - smoothstep(-0.38 * px, 0.38 * px, d);
+    let tip_fade = smoothstep(half_h, half_h * 0.22, abs(p.y - y));
+    return vec4<f32>(base.rgb + vec3<f32>(0.032, 0.034, 0.042) * m * tip_fade * base.a, base.a);
 }
 
 fn draw_glass_bar(
@@ -569,19 +576,19 @@ fn draw_workspace_track(
     let step_x = 28.0 * px;
     let track_w = (f32(count) * 28.0 + 4.0) * 0.5 * px;
     let track_cx = first_pill_x + track_w - 15.0 * px;
-    let track_rect = vec4<f32>(track_cx, y_center, track_w, 13.0 * px);
+    let track_rect = vec4<f32>(track_cx, y_center, track_w, 12.2 * px);
     var out = overlay_pill(
         base_in,
         p,
         track_rect,
         10.5 * px,
-        vec3<f32>(0.0042, 0.0046, 0.0060),
-        vec3<f32>(0.15, 0.16, 0.20),
-        0.18,
-        0.92,
+        vec3<f32>(0.0032, 0.0035, 0.0046),
+        vec3<f32>(0.10, 0.11, 0.14),
+        0.04,
+        0.58,
     );
 
-    // Restrained hover highlights per slot + subtle occupation ticks
+    // Restrained hover highlights per slot + subtle occupation ticks (suppressed under active slider)
     for (var i = 0; i < 9; i = i + 1) {
         if i >= count { break; }
         let slot_cx = first_pill_x + f32(i) * step_x;
@@ -590,20 +597,21 @@ fn draw_workspace_track(
             out = overlay_pill(
                 out,
                 p,
-                vec4<f32>(slot_cx, y_center, 11.5 * px, 10.5 * px),
+                vec4<f32>(slot_cx, y_center, 11.2 * px, 10.2 * px),
                 7.5 * px,
-                vec3<f32>(0.020, 0.021, 0.027),
-                COOL_WHITE * 0.35,
-                0.20,
-                hv * 0.72,
+                vec3<f32>(0.022, 0.024, 0.031),
+                COOL_WHITE * 0.28,
+                0.06,
+                hv * 0.62,
             );
         }
         let bit = 1u << u32(i + 1);
-        if (occ_mask & bit) != 0u {
-            let dot_c = vec2<f32>(slot_cx, y_center + 8.6 * px);
-            let d_dot = sd_circle(p, dot_c, 1.15 * px);
-            let dm = 1.0 - smoothstep(-0.35 * px, 0.35 * px, d_dot);
-            out = vec4<f32>(out.rgb + vec3<f32>(0.36, 0.37, 0.42) * dm * out.a, out.a);
+        let active_prox = 1.0 - smoothstep(4.0 * px, 16.0 * px, abs(slot_cx - slider.x));
+        if (occ_mask & bit) != 0u && active_prox < 0.95 {
+            let tick_c = vec2<f32>(slot_cx, y_center + 8.9 * px);
+            let d_tick = sd_circle(p, tick_c, 0.95 * px);
+            let tm = (1.0 - smoothstep(-0.36 * px, 0.36 * px, d_tick)) * (1.0 - active_prox);
+            out = vec4<f32>(out.rgb + vec3<f32>(0.22, 0.23, 0.27) * tm * out.a, out.a);
         }
     }
 
@@ -619,20 +627,19 @@ fn draw_workspace_track(
     if smask > 0.001 {
         let local_y = (p.y - slider.y) / max(main_half.y, 1.0);
         let top_f = clamp(0.5 - local_y * 0.5, 0.0, 1.0);
-        let fill_col = mix(vec3<f32>(0.024, 0.025, 0.031), vec3<f32>(0.036, 0.038, 0.047), pow(top_f, 1.4));
-        let rim = smoothstep(-1.1 * px, -0.15 * px, d_slime) * (1.0 - smoothstep(-0.15 * px, 0.32 * px, d_slime));
-        // Subtle champagne-warm rim kiss on the active pill without flooding color
-        let active_rim = mix(COOL_WHITE * 0.48, CHAMPAGNE * 0.80, 0.35);
-        let col = mix(fill_col, active_rim, rim * 0.38);
-        let a = smask * 0.96;
+        let fill_col = mix(vec3<f32>(0.018, 0.019, 0.025), vec3<f32>(0.030, 0.032, 0.041), pow(top_f, 1.4));
+        let rim = smoothstep(-0.90 * px, -0.10 * px, d_slime) * (1.0 - smoothstep(-0.10 * px, 0.25 * px, d_slime));
+        let active_rim = mix(COOL_WHITE * 0.35, CHAMPAGNE * 0.68, 0.28);
+        let col = mix(fill_col, active_rim, rim * 0.16 * (0.25 + 0.75 * top_f));
+        let a = smask * 0.90;
         out = vec4<f32>(out.rgb * (1.0 - a) + col * a, max(out.a, a));
     }
 
-    // Minimalist crisp champagne underline micro-pill anchored softly to the active indicator
-    let ind_c = vec2<f32>(slider.x, y_center + 8.6 * px);
-    let d_ind = sd_round_box(p, ind_c, vec2<f32>(4.2 * px, 0.85 * px), 0.8 * px);
-    let ind_m = 1.0 - smoothstep(-0.4 * px, 0.4 * px, d_ind);
-    out = vec4<f32>(out.rgb + CHAMPAGNE * 0.88 * ind_m * out.a, out.a);
+    // Minimalist crisp champagne micro-pip anchored softly to the active indicator
+    let ind_c = vec2<f32>(slider.x, y_center + 8.9 * px);
+    let d_ind = sd_round_box(p, ind_c, vec2<f32>(2.3 * px, 0.72 * px), 0.72 * px);
+    let ind_m = 1.0 - smoothstep(-0.36 * px, 0.36 * px, d_ind);
+    out = vec4<f32>(out.rgb + CHAMPAGNE * 0.76 * ind_m * out.a, out.a);
     return out;
 }
 
@@ -653,17 +660,20 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let expand_t = u.flags.y;
     let is_secondary = u.anim.w > 0.5;
     let reduced_motion = u.misc_state.w > 0.5;
+    let press_amt = select(clamp(u.misc_state.z, 0.0, 1.0), 0.0, reduced_motion);
+    let press_zone = i32(u.right_fx.z + 0.5);
 
     // =========================================================================
     // SECONDARY MONITOR SURFACE: Clean centered smoked-glass Workspace Pill
     // =========================================================================
     if is_secondary {
-        let d_sec = sd_round_box(p, u.left_rect.xy, u.left_rect.zw, u.radii.x);
+        let sec_comp = select(0.0, 0.45 * px * press_amt, press_zone == 1);
+        let d_sec = sd_round_box(p, u.left_rect.xy, u.left_rect.zw - vec2<f32>(sec_comp), u.radii.x);
         let d_sec_drop = sd_round_box(p - vec2<f32>(0.0, 2.0 * px), u.left_rect.xy, u.left_rect.zw, u.radii.x);
-        var c_sec = shade_smoked_glass(p, d_sec, d_sec_drop, u.left_rect.xy, u.left_rect.zw, u.hover_l.z * 0.6, 0.0, 0.15, opacity);
+        var c_sec = shade_smoked_glass(p, d_sec, d_sec_drop, u.left_rect.xy, u.left_rect.zw, u.hover_l.z * 0.55, 0.0, 0.12, opacity, 0.0);
         if c_sec.a > 0.001 && d_sec < 0.0 {
-            let sub_fill = mix(GRAPHITE_INNER, vec3<f32>(0.025, 0.027, 0.034), u.hover_l.z);
-            c_sec = overlay_pill(c_sec, p, u.layout_pill, 8.5 * px, sub_fill, HAIRLINE_COOL, 0.25 + u.hover_l.z * 0.22, 0.94);
+            let sub_fill = mix(vec3<f32>(0.006, 0.0065, 0.0085), vec3<f32>(0.020, 0.022, 0.028), u.hover_l.z);
+            c_sec = overlay_pill(c_sec, p, u.layout_pill, 8.5 * px, sub_fill, COOL_WHITE * 0.30, 0.05 + u.hover_l.z * 0.14, 0.65 + u.hover_l.z * 0.25);
 
             let s2_count = max(4, i32(u.link_pos.z + 0.5));
             let s2_first_x = u.layout_pill.x + u.layout_pill.z + 21.0 * px;
@@ -671,7 +681,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
             let d_licon = sd_layout_morph(p, u.layout_pill.xy, px, u.flags2.x);
             let licon_m = 1.0 - smoothstep(-0.42 * px, 0.42 * px, d_licon);
-            c_sec = vec4<f32>(c_sec.rgb + COOL_WHITE * (0.86 + u.hover_l.z * 0.14) * licon_m * c_sec.a, c_sec.a);
+            c_sec = vec4<f32>(c_sec.rgb + COOL_WHITE * (0.76 + u.hover_l.z * 0.22) * licon_m * c_sec.a, c_sec.a);
         }
         return c_sec;
     }
@@ -679,46 +689,48 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // =========================================================================
     // 1. LEFT BAR: Star Identity + Hairline + Link + Layout + Workspace Track
     // =========================================================================
-    let d_left = sd_round_box(p, u.left_rect.xy, u.left_rect.zw, u.radii.x);
+    let left_press = select(0.0, press_amt, press_zone == 1);
+    let d_left = sd_round_box(p, u.left_rect.xy, u.left_rect.zw - vec2<f32>(0.48 * px * left_press, 0.35 * px * left_press), u.radii.x);
     let d_left_drop = sd_round_box(p - vec2<f32>(0.0, 2.0 * px), u.left_rect.xy, u.left_rect.zw, u.radii.x);
     let left_hover = max(u.hover_l.x, max(u.hover_l.y, u.hover_l.z));
-    var c_left = shade_smoked_glass(p, d_left, d_left_drop, u.left_rect.xy, u.left_rect.zw, left_hover * 0.45, 0.0, 0.18, opacity);
+    var c_left = shade_smoked_glass(p, d_left, d_left_drop, u.left_rect.xy, u.left_rect.zw, left_hover * 0.45 - left_press * 0.22, 0.0, 0.14, opacity, 0.0);
 
     if c_left.a > 0.001 && d_left < 0.0 {
-        // Subtle recessed hover pill under Star & Link buttons
+        // Hover-only borderless frosted highlights under Star & Link
         if u.hover_l.x > 0.01 {
             c_left = overlay_pill(
                 c_left,
                 p,
-                vec4<f32>(u.star_pos.x, u.left_rect.y, 12.5 * px, 11.5 * px),
+                vec4<f32>(u.star_pos.x, u.left_rect.y, 12.2 * px, 11.2 * px),
                 8.5 * px,
-                vec3<f32>(0.018, 0.020, 0.026),
-                COOL_WHITE * 0.4,
-                0.24,
-                u.hover_l.x * 0.90,
+                vec3<f32>(0.022, 0.024, 0.031),
+                COOL_WHITE * 0.30,
+                0.06,
+                u.hover_l.x * 0.72,
             );
         }
-        if u.hover_l.y > 0.01 || u.flags2.y > 0.05 {
-            let link_bg = mix(vec3<f32>(0.010, 0.011, 0.015), vec3<f32>(0.022, 0.023, 0.029), max(u.hover_l.y, u.flags2.y * 0.35));
-            let link_rim = mix(HAIRLINE_COOL, CHAMPAGNE * 0.72, u.flags2.y * 0.55);
+        let link_vis = clamp(u.hover_l.y * 0.85 + u.flags2.y * 0.35, 0.0, 0.80);
+        if link_vis > 0.02 {
+            let link_bg = mix(vec3<f32>(0.012, 0.013, 0.018), vec3<f32>(0.024, 0.025, 0.033), u.hover_l.y);
+            let link_rim = mix(COOL_WHITE * 0.25, CHAMPAGNE * 0.65, u.flags2.y * 0.45);
             c_left = overlay_pill(
                 c_left,
                 p,
-                vec4<f32>(u.link_pos.x, u.left_rect.y, 10.5 * px, 11.5 * px),
+                vec4<f32>(u.link_pos.x, u.left_rect.y, 10.2 * px, 11.2 * px),
                 8.0 * px,
                 link_bg,
                 link_rim,
-                0.15 + u.hover_l.y * 0.25 + u.flags2.y * 0.14,
-                clamp(u.hover_l.y * 0.9 + u.flags2.y * 0.5, 0.0, 0.92),
+                0.05 + u.hover_l.y * 0.08,
+                link_vis,
             );
         }
 
-        let lay_fill = mix(GRAPHITE_INNER, vec3<f32>(0.024, 0.025, 0.032), u.hover_l.z);
-        let lay_rim = mix(HAIRLINE_COOL, COOL_WHITE * 0.48, u.hover_l.z);
-        c_left = overlay_pill(c_left, p, u.layout_pill, 8.5 * px, lay_fill, lay_rim, 0.24 + u.hover_l.z * 0.22, 0.94);
+        // Seamless Layout pill (quiet subtle recess at rest, gentle hover highlight)
+        let lay_fill = mix(vec3<f32>(0.004, 0.0045, 0.006), vec3<f32>(0.022, 0.024, 0.031), u.hover_l.z);
+        c_left = overlay_pill(c_left, p, u.layout_pill, 8.0 * px, lay_fill, COOL_WHITE * 0.32, 0.04 + u.hover_l.z * 0.10, 0.55 + u.hover_l.z * 0.28);
 
-        // Near-invisible separator between Star/Nav and Layout/Workspaces
-        c_left = draw_hairline_sep(c_left, p, u.link_pos.x + 11.5 * px, u.left_rect.y, 7.0 * px);
+        // Whisper-soft feathered divider cleanly centered between Link and Layout
+        c_left = draw_hairline_sep(c_left, p, u.link_pos.x + 12.0 * px, u.left_rect.y, 5.8 * px);
 
         let pri_count = max(4, i32(u.link_pos.z + 0.5));
         let first_ws_x = u.layout_pill.x + u.layout_pill.z + 21.0 * px;
@@ -730,21 +742,21 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let star_outer = u.star_pos.z + (bass * 0.85 + crest * 0.35) * px * audio_mod + u.hover_l.x * 0.35 * px;
         let star_inner = u.star_pos.w + bass * 0.30 * px * audio_mod;
         let d_star = sd_star4_rot(p, u.star_pos.xy, star_outer, star_inner, star_angle);
-        let star_halo = exp(-max(d_star, 0.0) / (2.6 * px)) * (0.04 + 0.12 * rms + u.hover_l.x * 0.10);
-        let star_fill = 1.0 - smoothstep(-0.45 * px, 0.45 * px, d_star);
-        let star_col = mix(COOL_WHITE, CHAMPAGNE * 1.15, clamp(bass * 0.35 + u.hover_l.x * 0.20, 0.0, 0.45));
+        let star_halo = exp(-max(d_star, 0.0) / (2.4 * px)) * (0.025 + 0.10 * rms + u.hover_l.x * 0.08);
+        let star_fill = 1.0 - smoothstep(-0.42 * px, 0.42 * px, d_star);
+        let star_col = mix(COOL_WHITE * 0.90, CHAMPAGNE * 1.12, clamp(bass * 0.35 + u.hover_l.x * 0.20, 0.0, 0.45));
         c_left = vec4<f32>(c_left.rgb + star_col * (star_fill + star_halo) * c_left.a, c_left.a);
 
-        // Link Dual-Monitor Icon
+        // Link Dual-Monitor Icon (subtle cool-silver unlinked, luminous white/champagne-tinted linked)
         let d_link = sd_link_icon(p, u.link_pos.xy, px);
-        let link_m = 1.0 - smoothstep(-0.42 * px, 0.42 * px, d_link);
-        let link_col = mix(vec3<f32>(0.38, 0.39, 0.44), mix(COOL_WHITE, CHAMPAGNE * 1.1, 0.42), clamp(u.flags2.y + u.hover_l.y * 0.35, 0.0, 1.0));
+        let link_m = 1.0 - smoothstep(-0.40 * px, 0.40 * px, d_link);
+        let link_col = mix(vec3<f32>(0.34, 0.35, 0.40), mix(COOL_WHITE * 0.80, CHAMPAGNE * 0.95, 0.22), clamp(u.flags2.y * 0.85 + u.hover_l.y * 0.30, 0.0, 1.0));
         c_left = vec4<f32>(c_left.rgb + link_col * link_m * c_left.a, c_left.a);
 
         // Morphed Layout Icon
         let d_licon = sd_layout_morph(p, u.layout_pill.xy, px, u.flags2.x);
-        let licon_m = 1.0 - smoothstep(-0.42 * px, 0.42 * px, d_licon);
-        c_left = vec4<f32>(c_left.rgb + COOL_WHITE * (0.84 + u.hover_l.z * 0.16) * licon_m * c_left.a, c_left.a);
+        let licon_m = 1.0 - smoothstep(-0.40 * px, 0.40 * px, d_licon);
+        c_left = vec4<f32>(c_left.rgb + COOL_WHITE * (0.76 + u.hover_l.z * 0.22) * licon_m * c_left.a, c_left.a);
     }
 
     // =========================================================================
@@ -756,9 +768,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let active_audio = select(max(max(rms, bass), max(mids, highs)), 0.0, reduced_motion);
 
     let audio_gate = smoothstep(0.004, 0.025, active_audio);
+    let center_press = select(0.0, press_amt, press_zone == 2);
     let c_half = vec2<f32>(
-        u.center_rect.z + vel_stretch * 0.22 + imp * 2.2 * px + (bass * 3.8 + crest * 2.2) * px * compact_w * audio_gate,
-        u.center_rect.w - min(abs(vel_stretch) * 0.06, 2.5 * px) - imp * 0.65 * px + bass * 2.2 * px * compact_w * audio_gate,
+        u.center_rect.z + vel_stretch * 0.22 + imp * 2.2 * px - 0.55 * px * center_press + (bass * 3.8 + crest * 2.2) * px * compact_w * audio_gate,
+        u.center_rect.w - min(abs(vel_stretch) * 0.06, 2.5 * px) - imp * 0.65 * px - 0.42 * px * center_press + bass * 2.2 * px * compact_w * audio_gate,
     );
     var d_center = sd_round_box(p, u.center_rect.xy, c_half, u.radii.y);
     let d_center_drop = sd_round_box(p - vec2<f32>(0.0, 2.8 * px), u.center_rect.xy, c_half, u.radii.y);
@@ -792,17 +805,18 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     let greet_a = clamp(u.greeting_fx.y, 0.0, 1.0);
     let greet_glow = clamp(u.greeting_fx.w, 0.0, 1.0) * greet_a;
-    let liq_champagne = clamp(bass * 0.50 + crest * 0.35 + wave_crest_rim * 0.30 + imp * 0.45 + greet_glow * 0.38, 0.0, 0.90);
+    let liq_champagne = clamp(bass * 0.46 + crest * 0.30 + wave_crest_rim * 0.28 + imp * 0.42 + greet_glow * 0.36, 0.0, 0.85);
     var c_center = shade_smoked_glass(
         p,
         d_center,
         d_center_drop,
         u.center_rect.xy,
         c_half,
-        u.hover_l.w * 0.45 + imp * 0.55 + greet_glow * 0.25,
-        rms * 0.55 + highs * 0.30 + wave_crest_rim * 0.25 + imp * 0.35 + greet_glow * 0.28,
+        u.hover_l.w * 0.42 + imp * 0.50 + greet_glow * 0.25 - center_press * 0.20,
+        rms * 0.50 + highs * 0.28 + wave_crest_rim * 0.22 + imp * 0.32 + greet_glow * 0.25,
         liq_champagne,
         0.95,
+        1.0,
     );
 
     let has_art = u.flags3.x > 0.5;
@@ -820,13 +834,32 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             c_center = vec4<f32>(c_center.rgb + ink_col * g_energy * c_center.a, c_center.a);
         }
 
+        // Expanded unified ambient cover-art glow spreading organically through the single glass block
+        let reveal_early = smoothstep(0.28, 0.90, expand_t);
+        if has_art && reveal_early > 0.01 {
+            var media_center = u.center_rect.xy;
+            for (var s = 0; s < 4; s = s + 1) {
+                if i32(u.card_kinds[s] + 0.5) == 2 && u.card_rects[s].z > 2.0 {
+                    media_center = u.card_rects[s].xy + vec2<f32>(-u.card_rects[s].z + 36.0 * px, -u.card_rects[s].w + 38.0 * px);
+                    break;
+                }
+            }
+            let art_span = (p - media_center) / vec2<f32>(165.0 * px, 96.0 * px);
+            let radial_bloom = exp(-dot(art_span, art_span) * 1.65) * reveal_early;
+            if radial_bloom > 0.005 {
+                let m_uv = (p - (u.center_rect.xy - c_half)) / max(c_half * 2.0, vec2<f32>(1.0));
+                let blurred = sample_blurred_art(m_uv, 0.09);
+                c_center = vec4<f32>(c_center.rgb + blurred * 0.20 * radial_bloom * c_center.a, c_center.a);
+            }
+        }
+
         // Fluid internal caustic refraction glow when real music plays or on interaction impulse
         if active_audio > 0.015 || imp > 0.02 {
             let local_c = (p - u.center_rect.xy) / max(c_half, vec2<f32>(1.0));
             let wave_caustic = 0.5 + 0.5 * sin(local_c.x * 3.1 - phase_m * 0.85 + local_c.y * 1.9);
             let caustic_mask = exp(-dot(local_c * vec2<f32>(0.78, 1.25), local_c * vec2<f32>(0.78, 1.25)) * 1.5);
-            let caustic_tint = mix(COOL_WHITE * 0.16, CHAMPAGNE * 0.24, clamp(bass * 0.65 + crest * 0.35 + imp * 0.4, 0.0, 1.0));
-            let c_amp = (bass * 0.70 + mids * 0.50) * step(0.015, active_audio) + imp * 0.35;
+            let caustic_tint = mix(COOL_WHITE * 0.14, CHAMPAGNE * 0.21, clamp(bass * 0.65 + crest * 0.35 + imp * 0.4, 0.0, 1.0));
+            let c_amp = (bass * 0.65 + mids * 0.45) * step(0.015, active_audio) + imp * 0.32;
             c_center = vec4<f32>(
                 c_center.rgb + caustic_tint * wave_caustic * caustic_mask * c_amp * c_center.a,
                 c_center.a,
@@ -843,7 +876,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                 if tm > 0.001 {
                     let tuv = (p - (left_anchor - vec2<f32>(art_r))) / (art_r * 2.0);
                     let tex_col = textureSampleLevel(art_tex, art_samp, clamp(tuv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-                    c_center = vec4<f32>(mix(c_center.rgb, tex_col * c_center.a, tm), c_center.a);
+                    let top_f_art = clamp(1.0 - tuv.y, 0.0, 1.0);
+                    let inner_lip = smoothstep(-0.95 * px, -0.10 * px, d_thumb) * (1.0 - smoothstep(-0.10 * px, 0.25 * px, d_thumb));
+                    let integrated_art = mix(tex_col, COOL_WHITE * 0.42, inner_lip * (0.06 + 0.20 * pow(top_f_art, 1.8)));
+                    c_center = vec4<f32>(mix(c_center.rgb, integrated_art * c_center.a, tm), c_center.a);
                 }
             } else if call_active {
                 let pulse_r = (3.0 + 1.4 * abs(sin(u.time * 3.2))) * px;
@@ -852,7 +888,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                 c_center = vec4<f32>(c_center.rgb + CHAMPAGNE * 1.15 * cm * c_center.a, c_center.a);
             }
 
-            // Compact Continuous Organic Fluid Meniscus Filament (shows even without SMTC when ANY audio plays)
+            // Compact Continuous Organic Fluid Meniscus Filament (smooth Gaussian ends, zero clipping edges)
             if active_audio > 0.015 {
                 let solo_mode = !has_art && !call_active && !media_playing;
                 let wave_c = select(
@@ -863,35 +899,35 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                 let wave_half_w = select(14.5 * px, min(c_half.x - 18.0 * px, 38.0 * px), solo_mode);
                 let wx = (p.x - wave_c.x) / max(wave_half_w, 1.0);
                 if abs(wx) <= 1.2 {
-                    let win = smoothstep(1.02, 0.18, abs(wx));
+                    let win = exp(-wx * wx * 2.4) * smoothstep(1.08, 0.40, abs(wx));
                     let f_ribbon = (
-                        sin(wx * 3.2 - phase_b) * bass * 5.6 * px
-                        + cos(wx * 6.5 + phase_m) * mids * 3.4 * px
-                        + sin(wx * 12.6 - phase_h) * highs * 1.6 * px
+                        sin(wx * 3.2 - phase_b) * bass * 5.2 * px
+                        + cos(wx * 6.5 + phase_m) * mids * 3.1 * px
+                        + sin(wx * 12.6 - phase_h) * highs * 1.5 * px
                     ) * win;
-                    let half_thick = (1.2 + rms * 2.2 + bass * 0.9) * px * win;
+                    let half_thick = (1.05 + rms * 1.9 + bass * 0.8) * px * win;
                     let dy = abs(p.y - (wave_c.y - f_ribbon * 0.42));
                     let d_wave = max(dy - half_thick, abs(p.x - wave_c.x) - wave_half_w);
-                    let wm = (1.0 - smoothstep(-0.55 * px, 0.55 * px, d_wave)) * compact_fade;
-                    let halo = exp(-max(d_wave, 0.0) / (2.6 * px)) * 0.25 * rms * compact_fade;
+                    let wm = (1.0 - smoothstep(-0.50 * px, 0.50 * px, d_wave)) * compact_fade;
+                    let halo = exp(-max(d_wave, 0.0) / (2.2 * px)) * 0.14 * rms * win * compact_fade;
                     if wm > 0.001 || halo > 0.001 {
-                        let w_col = mix(COOL_WHITE * 0.90, CHAMPAGNE * 1.25, clamp(abs(wx) * 0.35 + crest * 0.55, 0.0, 0.85));
+                        let w_col = mix(COOL_WHITE * 0.86, CHAMPAGNE * 1.15, clamp(abs(wx) * 0.30 + crest * 0.50, 0.0, 0.80));
                         c_center = vec4<f32>(c_center.rgb + w_col * (wm + halo) * c_center.a, c_center.a);
                     }
                 }
             }
         }
 
-        // Expanded Modular Widget Deck
+        // Expanded Modular Widget Deck (Unified Architectural Glass Wells)
         let reveal = smoothstep(0.28, 0.90, expand_t);
         if reveal > 0.01 {
-            let card_bg_base = vec3<f32>(0.0080, 0.0085, 0.0112);
-            let card_rim_base = vec3<f32>(0.24, 0.25, 0.30);
+            let card_bg_base = vec3<f32>(0.0046, 0.0050, 0.0068);
+            let card_rim_base = vec3<f32>(0.15, 0.16, 0.20);
 
             // Ghost dissolving card when user deletes a widget
             if u.ghost_fx.z > 0.01 && u.ghost_card.z > 2.0 {
-                let g_a = reveal * u.ghost_fx.z * 0.88;
-                c_center = overlay_pill(c_center, p, u.ghost_card, 13.0 * px * max(u.ghost_fx.y, 0.5), card_bg_base, CHAMPAGNE * 0.55, 0.22, g_a);
+                let g_a = reveal * u.ghost_fx.z * 0.72;
+                c_center = overlay_pill(c_center, p, u.ghost_card, 13.0 * px * max(u.ghost_fx.y, 0.5), card_bg_base, CHAMPAGNE * 0.48, 0.08, g_a);
             }
 
             for (var s = 0; s < 4; s = s + 1) {
@@ -904,17 +940,18 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                 let close_h = u.card_scale_alpha[s].w;
                 if card_a <= 0.01 { continue; }
 
-                let card_bg = mix(card_bg_base, GRAPHITE_INNER, card_h * 0.55);
-                var card_rim = mix(card_rim_base, COOL_WHITE * 0.45, card_h * 0.45);
+                let card_bg = mix(card_bg_base, vec3<f32>(0.0085, 0.0092, 0.0124), card_h * 0.60);
+                var card_rim = mix(card_rim_base, COOL_WHITE * 0.34, card_h * 0.45);
                 if kind == 1 && u.timer_fx.w > 0.01 {
-                    card_rim = mix(card_rim, CHAMPAGNE * 0.95, u.timer_fx.w);
+                    card_rim = mix(card_rim, CHAMPAGNE * 0.80, u.timer_fx.w);
                 }
-                c_center = overlay_pill(c_center, p, cr, 13.0 * px, card_bg, card_rim, 0.22 + card_h * 0.14 + select(0.0, u.timer_fx.w * 0.35, kind == 1), card_a * 0.96);
+                let rim_str = 0.045 + card_h * 0.09 + select(0.0, u.timer_fx.w * 0.22, kind == 1);
+                c_center = overlay_pill(c_center, p, cr, 12.5 * px, card_bg, card_rim, rim_str, card_a * 0.56);
 
                 if kind == 1 {
                     let ty = u.timer_btns.x;
-                    let pill_bg = vec3<f32>(0.015, 0.016, 0.022);
-                    let pill_rim = vec3<f32>(0.30, 0.31, 0.36);
+                    let pill_bg = vec3<f32>(0.020, 0.022, 0.029);
+                    let pill_rim = vec3<f32>(0.24, 0.25, 0.31);
                     for (var b = 0; b < 3; b = b + 1) {
                         var bcx = u.timer_btns.y;
                         var b_pop = u.timer_fx.x;
@@ -922,47 +959,46 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                         if b == 1 { bcx = u.timer_btns.z; b_pop = u.timer_fx.y; b_hov = u.timer_hover.y; }
                         if b == 2 { bcx = u.timer_btns.w; b_pop = u.timer_fx.z; b_hov = u.timer_hover.z; }
                         let b_rect = vec4<f32>(bcx, ty, 13.0 * px * b_pop, 10.5 * px * b_pop);
-                        let pbg = mix(pill_bg, vec3<f32>(0.026, 0.028, 0.036), max(b_hov * 0.75, abs(1.0 - b_pop) * 3.0));
-                        let prim = mix(pill_rim, CHAMPAGNE * 0.95, clamp(b_hov * 0.5 + abs(1.0 - b_pop) * 2.5, 0.0, 1.0));
-                        c_center = overlay_pill(c_center, p, b_rect, 9.0 * px * b_pop, pbg, prim, 0.28 + b_hov * 0.22, 0.95 * card_a);
+                        let active_pop = clamp(abs(1.0 - b_pop) * 3.0, 0.0, 1.0);
+                        let p_alpha = select(max(b_hov * 0.72, active_pop * 0.8), 0.78 + b_hov * 0.16, b == 0);
+                        if p_alpha > 0.02 {
+                            let prim = mix(pill_rim, CHAMPAGNE * 0.82, clamp(b_hov * 0.35 + active_pop, 0.0, 1.0));
+                            c_center = overlay_pill(c_center, p, b_rect, 9.0 * px * b_pop, pill_bg, prim, 0.06 + b_hov * 0.10, p_alpha * card_a);
+                        }
                     }
                     let tp_s = u.timer_fx.x;
                     let tr_s = u.timer_fx.y;
                     let tplus_s = u.timer_fx.z;
-                    let d_tp = sd_triangle_x(p, vec2<f32>(u.timer_btns.y + 0.8 * px, ty), 3.6 * px * tp_s, 1.0);
-                    let d_tr = sd_ring(p, vec2<f32>(u.timer_btns.z, ty), 3.8 * px * tr_s, 0.8 * px);
+                    let d_tp = sd_triangle_x(p, vec2<f32>(u.timer_btns.y + 0.8 * px, ty), 3.4 * px * tp_s, 1.0);
+                    let d_tr = sd_ring(p, vec2<f32>(u.timer_btns.z, ty), 3.6 * px * tr_s, 0.65 * px);
                     let d_tplus = min(
-                        sd_round_box(p, vec2<f32>(u.timer_btns.w, ty), vec2<f32>(4.0 * px * tplus_s, 0.8 * px), 0.4 * px),
-                        sd_round_box(p, vec2<f32>(u.timer_btns.w, ty), vec2<f32>(0.8 * px, 4.0 * px * tplus_s), 0.4 * px),
+                        sd_round_box(p, vec2<f32>(u.timer_btns.w, ty), vec2<f32>(3.8 * px * tplus_s, 0.68 * px), 0.4 * px),
+                        sd_round_box(p, vec2<f32>(u.timer_btns.w, ty), vec2<f32>(0.68 * px, 3.8 * px * tplus_s), 0.4 * px),
                     );
-                    let tm = max(1.0 - smoothstep(-0.45 * px, 0.45 * px, d_tp), max(1.0 - smoothstep(-0.45 * px, 0.45 * px, d_tr), 1.0 - smoothstep(-0.45 * px, 0.45 * px, d_tplus)));
-                    c_center = vec4<f32>(c_center.rgb + COOL_WHITE * tm * card_a * c_center.a, c_center.a);
+                    let m_tp = (1.0 - smoothstep(-0.42 * px, 0.42 * px, d_tp)) * (0.82 + u.timer_hover.x * 0.18);
+                    let m_tr = (1.0 - smoothstep(-0.42 * px, 0.42 * px, d_tr)) * (0.72 + u.timer_hover.y * 0.28);
+                    let m_tpl = (1.0 - smoothstep(-0.42 * px, 0.42 * px, d_tplus)) * (0.72 + u.timer_hover.z * 0.28);
+                    c_center = vec4<f32>(c_center.rgb + COOL_WHITE * max(m_tp, max(m_tr, m_tpl)) * card_a * c_center.a, c_center.a);
                 } else if kind == 2 {
-                    let d_cm = sd_round_box(p, cr.xy, cr.zw, 13.0 * px);
-                    let cm_mask = (1.0 - smoothstep(-0.5 * px, 0.5 * px, d_cm)) * card_a;
                     let nudge_px = u.media_fx.y * 7.0 * px;
                     let play_t = clamp(u.media_fx.x, 0.0, 1.0);
-                    if has_art && cm_mask > 0.01 {
-                        let m_uv = (p - (cr.xy - cr.zw)) / (cr.zw * 2.0);
-                        let blurred = sample_blurred_art(m_uv, 0.085);
-                        let vignette = clamp(1.0 - length(m_uv - vec2<f32>(0.35, 0.35)) * 0.78, 0.22, 1.0);
-                        c_center = vec4<f32>(c_center.rgb + blurred * 0.24 * vignette * cm_mask, c_center.a);
-
-                        let cov_half = mix(18.0 * px, 20.4 * px, play_t);
+                    if has_art {
+                        let cov_half = mix(17.5 * px, 19.5 * px, play_t);
                         let cover_c = vec2<f32>(cr.x - cr.z + 32.0 * px + nudge_px * 0.85, cr.y - cr.w + 35.0 * px);
-                        let d_cov = sd_round_box(p, cover_c, vec2<f32>(cov_half), 7.0 * px);
+                        let d_cov = sd_round_box(p, cover_c, vec2<f32>(cov_half), 7.5 * px);
                         let cov_m = (1.0 - smoothstep(-0.5 * px, 0.5 * px, d_cov)) * card_a;
                         if cov_m > 0.001 {
                             let cov_uv = (p - (cover_c - vec2<f32>(cov_half))) / (cov_half * 2.0);
                             let cov_rgb = textureSampleLevel(art_tex, art_samp, clamp(cov_uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-                            c_center = vec4<f32>(mix(c_center.rgb, cov_rgb * c_center.a, cov_m), c_center.a);
+                            let top_f_cov = clamp(1.0 - cov_uv.y, 0.0, 1.0);
+                            let cov_lip = smoothstep(-1.0 * px, -0.10 * px, d_cov) * (1.0 - smoothstep(-0.10 * px, 0.25 * px, d_cov));
+                            let cov_fin = mix(cov_rgb, COOL_WHITE * 0.45, cov_lip * (0.06 + 0.22 * pow(top_f_cov, 1.8)));
+                            c_center = vec4<f32>(mix(c_center.rgb, cov_fin * c_center.a, cov_m), c_center.a);
                         }
                     }
 
                     let my = cr.y + 20.0 * px;
                     let mcx = cr.x;
-                    let pill_col = vec3<f32>(0.016, 0.017, 0.023);
-                    let pill_rim = vec3<f32>(0.30, 0.31, 0.37);
                     let s_prev = u.media_fx.z;
                     let s_play = u.media_fx.w;
                     let s_next = u.media_fx2.x;
@@ -970,31 +1006,46 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                     let h_play = u.media_fx2.z;
                     let h_next = u.media_fx2.w;
 
-                    c_center = overlay_pill(c_center, p, vec4<f32>(mcx - 44.0 * px, my, 16.0 * px * s_prev, 11.5 * px * s_prev), 9.0 * px * s_prev, mix(pill_col, GRAPHITE_INNER, h_prev), mix(pill_rim, CHAMPAGNE * 0.85, max(h_prev * 0.4, abs(1.0 - s_prev) * 2.5)), 0.26 + h_prev * 0.22, 0.92 * card_a);
-                    c_center = overlay_pill(c_center, p, vec4<f32>(mcx, my, 20.0 * px * s_play, 11.5 * px * s_play), 9.0 * px * s_play, mix(vec3<f32>(0.028, 0.029, 0.036), vec3<f32>(0.044, 0.046, 0.056), max(h_play, play_t * 0.35)), mix(COOL_WHITE * 0.5, CHAMPAGNE, 0.35 + h_play * 0.35), 0.34 + h_play * 0.22, 0.96 * card_a);
-                    c_center = overlay_pill(c_center, p, vec4<f32>(mcx + 44.0 * px, my, 16.0 * px * s_next, 11.5 * px * s_next), 9.0 * px * s_next, mix(pill_col, GRAPHITE_INNER, h_next), mix(pill_rim, CHAMPAGNE * 0.85, max(h_next * 0.4, abs(1.0 - s_next) * 2.5)), 0.26 + h_next * 0.22, 0.92 * card_a);
+                    // Discreet borderless Prev / Next (wash fades in smoothly only on hover or press)
+                    let prev_a = clamp(h_prev * 0.72 + abs(1.0 - s_prev) * 2.5, 0.0, 0.85);
+                    if prev_a > 0.02 {
+                        c_center = overlay_pill(c_center, p, vec4<f32>(mcx - 44.0 * px, my, 15.0 * px * s_prev, 11.0 * px * s_prev), 9.0 * px * s_prev, vec3<f32>(0.026, 0.028, 0.036), COOL_WHITE * 0.30, 0.06, prev_a * card_a);
+                    }
+                    c_center = overlay_pill(c_center, p, vec4<f32>(mcx, my, 17.5 * px * s_play, 11.2 * px * s_play), 9.5 * px * s_play, mix(vec3<f32>(0.024, 0.025, 0.032), vec3<f32>(0.038, 0.040, 0.050), max(h_play, play_t * 0.25)), mix(COOL_WHITE * 0.32, CHAMPAGNE * 0.65, h_play * 0.45), 0.06 + h_play * 0.12, (0.78 + h_play * 0.16) * card_a);
+                    let next_a = clamp(h_next * 0.72 + abs(1.0 - s_next) * 2.5, 0.0, 0.85);
+                    if next_a > 0.02 {
+                        c_center = overlay_pill(c_center, p, vec4<f32>(mcx + 44.0 * px, my, 15.0 * px * s_next, 11.0 * px * s_next), 9.0 * px * s_next, vec3<f32>(0.026, 0.028, 0.036), COOL_WHITE * 0.30, 0.06, next_a * card_a);
+                    }
 
-                    let d_prev = min(sd_triangle_x(p, vec2<f32>(mcx - 42.5 * px, my), 3.8 * px * s_prev, -1.0), sd_round_box(p, vec2<f32>(mcx - 48.0 * px, my), vec2<f32>(1.0 * px, 3.6 * px * s_prev), 0.4 * px));
-                    let d_next = min(sd_triangle_x(p, vec2<f32>(mcx + 42.5 * px, my), 3.8 * px * s_next, 1.0), sd_round_box(p, vec2<f32>(mcx + 48.0 * px, my), vec2<f32>(1.0 * px, 3.6 * px * s_next), 0.4 * px));
-                    // Smooth cross-scale morph between Play Triangle (play_t=0) and Pause Bars (play_t=1)
-                    let d_tri = sd_triangle_x(p, vec2<f32>(mcx + 0.8 * px, my), max(0.01, 4.2 * px * (1.0 - play_t) * s_play), 1.0);
-                    let b_w = max(0.01, 1.15 * px * play_t * s_play);
-                    let b_h = max(0.01, 3.85 * px * play_t * s_play);
-                    let d_p1 = sd_round_box(p, vec2<f32>(mcx - 2.3 * px, my), vec2<f32>(b_w, b_h), 0.4 * px);
-                    let d_p2 = sd_round_box(p, vec2<f32>(mcx + 2.3 * px, my), vec2<f32>(b_w, b_h), 0.4 * px);
-                    let m_tri = select(0.0, (1.0 - smoothstep(-0.45 * px, 0.45 * px, d_tri)) * (1.0 - play_t), play_t < 0.98);
-                    let m_bars = select(0.0, (1.0 - smoothstep(-0.45 * px, 0.45 * px, min(d_p1, d_p2))) * play_t, play_t > 0.02);
-                    let icon_m = max(1.0 - smoothstep(-0.45 * px, 0.45 * px, d_prev), max(1.0 - smoothstep(-0.45 * px, 0.45 * px, d_next), max(m_tri, m_bars)));
-                    c_center = vec4<f32>(c_center.rgb + COOL_WHITE * icon_m * card_a * c_center.a, c_center.a);
+                    let d_prev = min(sd_triangle_x(p, vec2<f32>(mcx - 42.5 * px, my), 3.4 * px * s_prev, -1.0), sd_round_box(p, vec2<f32>(mcx - 47.4 * px, my), vec2<f32>(0.85 * px, 3.2 * px * s_prev), 0.4 * px));
+                    let d_next = min(sd_triangle_x(p, vec2<f32>(mcx + 42.5 * px, my), 3.4 * px * s_next, 1.0), sd_round_box(p, vec2<f32>(mcx + 47.4 * px, my), vec2<f32>(0.85 * px, 3.2 * px * s_next), 0.4 * px));
+                    let d_tri = sd_triangle_x(p, vec2<f32>(mcx + 0.7 * px, my), max(0.01, 3.8 * px * (1.0 - play_t) * s_play), 1.0);
+                    let b_w = max(0.01, 1.0 * px * play_t * s_play);
+                    let b_h = max(0.01, 3.45 * px * play_t * s_play);
+                    let d_p1 = sd_round_box(p, vec2<f32>(mcx - 2.1 * px, my), vec2<f32>(b_w, b_h), 0.4 * px);
+                    let d_p2 = sd_round_box(p, vec2<f32>(mcx + 2.1 * px, my), vec2<f32>(b_w, b_h), 0.4 * px);
+                    let m_tri = select(0.0, (1.0 - smoothstep(-0.42 * px, 0.42 * px, d_tri)) * (1.0 - play_t), play_t < 0.98);
+                    let m_bars = select(0.0, (1.0 - smoothstep(-0.42 * px, 0.42 * px, min(d_p1, d_p2))) * play_t, play_t > 0.02);
+                    let m_prev = (1.0 - smoothstep(-0.42 * px, 0.42 * px, d_prev)) * (0.72 + h_prev * 0.28);
+                    let m_next = (1.0 - smoothstep(-0.42 * px, 0.42 * px, d_next)) * (0.72 + h_next * 0.28);
+                    let m_play = max(m_tri, m_bars) * (0.88 + h_play * 0.12);
+                    c_center = vec4<f32>(c_center.rgb + COOL_WHITE * max(max(m_prev, m_next), m_play) * card_a * c_center.a, c_center.a);
 
+                    // Sleek Apple-precision 2.1px timeline track + subtle playhead bead
                     let tl_y = cr.y + cr.w - 13.0 * px;
-                    let bar_fill = mix(COOL_WHITE * 0.72, CHAMPAGNE, 0.42);
-                    c_center = draw_glass_bar(c_center, p, vec2<f32>(mcx, tl_y), cr.z - 18.0 * px, 1.7 * px, u.flags2.z, bar_fill, card_a * 0.94);
+                    let tl_hw = cr.z - 18.0 * px;
+                    let bar_fill = mix(COOL_WHITE * 0.78, CHAMPAGNE * 1.05, 0.28);
+                    c_center = draw_glass_bar(c_center, p, vec2<f32>(mcx, tl_y), tl_hw, 1.05 * px, u.flags2.z, bar_fill, card_a * 0.88);
+                    let bead_x = (mcx - tl_hw) + (tl_hw * 2.0) * clamp(u.flags2.z, 0.0, 1.0);
+                    let d_bead = sd_circle(p, vec2<f32>(bead_x, tl_y), 2.1 * px);
+                    let bead_m = (1.0 - smoothstep(-0.42 * px, 0.42 * px, d_bead)) * card_a;
+                    c_center = vec4<f32>(c_center.rgb + COOL_WHITE * 0.95 * bead_m * c_center.a, c_center.a);
                 } else if kind == 3 {
                     let top_y = cr.y - cr.w;
                     let bw = cr.z - 14.0 * px;
-                    c_center = draw_glass_bar(c_center, p, vec2<f32>(cr.x, top_y + 36.0 * px), bw, 2.0 * px, u.flags3.z, mix(COOL_WHITE * 0.65, CHAMPAGNE, smoothstep(0.55, 0.95, u.flags3.z)), card_a * 0.94);
-                    c_center = draw_glass_bar(c_center, p, vec2<f32>(cr.x, top_y + 68.0 * px), bw, 2.0 * px, u.flags3.w, mix(vec3<f32>(0.42, 0.45, 0.52), CHAMPAGNE, smoothstep(0.65, 0.95, u.flags3.w)), card_a * 0.94);
+                    let cpu_shift = select(0.0, 5.0 * px, u.card_close[s].w > 0.5);
+                    c_center = draw_glass_bar(c_center, p, vec2<f32>(cr.x + cpu_shift, top_y + 36.0 * px), bw - cpu_shift, 1.35 * px, u.flags3.z, mix(COOL_WHITE * 0.68, CHAMPAGNE, smoothstep(0.55, 0.95, u.flags3.z)), card_a * 0.88);
+                    c_center = draw_glass_bar(c_center, p, vec2<f32>(cr.x, top_y + 68.0 * px), bw, 1.35 * px, u.flags3.w, mix(vec3<f32>(0.42, 0.45, 0.52), CHAMPAGNE, smoothstep(0.65, 0.95, u.flags3.w)), card_a * 0.88);
                 } else if kind == 4 {
                     let cx_box = cr.x - cr.z + 18.0 * px;
                     let top_y = cr.y - cr.w;
@@ -1009,60 +1060,60 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
                         if hov_t > 0.01 || flash_t > 0.01 {
                             let row_rect = vec4<f32>(cr.x, cy_box, cr.z - 7.0 * px, 9.2 * px);
-                            let r_col = mix(vec3<f32>(0.016, 0.017, 0.023), CHAMPAGNE * 0.055, flash_t);
-                            let r_rim = mix(HAIRLINE_COOL, CHAMPAGNE * 0.85, flash_t);
-                            c_center = overlay_pill(c_center, p, row_rect, 6.5 * px, r_col, r_rim, 0.22 + flash_t * 0.35, clamp(hov_t * 0.8 + flash_t * 0.95, 0.0, 1.0) * card_a);
+                            let r_col = mix(vec3<f32>(0.018, 0.020, 0.026), CHAMPAGNE * 0.048, flash_t);
+                            let r_rim = mix(COOL_WHITE * 0.25, CHAMPAGNE * 0.72, flash_t);
+                            c_center = overlay_pill(c_center, p, row_rect, 6.5 * px, r_col, r_rim, 0.06 + flash_t * 0.20, clamp(hov_t * 0.72 + flash_t * 0.90, 0.0, 1.0) * card_a);
                         }
 
-                        let ring_r = (4.0 + abs(flash_t) * 0.65) * px;
-                        let d_ring = sd_ring(p, vec2<f32>(cx_box, cy_box), ring_r, 0.72 * px);
-                        let rm = (1.0 - smoothstep(-0.45 * px, 0.45 * px, d_ring)) * card_a;
-                        let ring_col = mix(vec3<f32>(0.32, 0.34, 0.39), CHAMPAGNE, clamp(done_t, 0.0, 1.0));
+                        let ring_r = (3.8 + abs(flash_t) * 0.60) * px;
+                        let d_ring = sd_ring(p, vec2<f32>(cx_box, cy_box), ring_r, 0.64 * px);
+                        let rm = (1.0 - smoothstep(-0.42 * px, 0.42 * px, d_ring)) * card_a;
+                        let ring_col = mix(vec3<f32>(0.28, 0.30, 0.35), CHAMPAGNE * 0.92, clamp(done_t, 0.0, 1.0));
                         c_center = vec4<f32>(c_center.rgb + ring_col * rm * c_center.a, c_center.a);
                         if done_t > 0.02 {
-                            let dot_r = max(0.01, 2.15 * px * min(done_t, 1.25));
+                            let dot_r = max(0.01, 2.0 * px * min(done_t, 1.25));
                             let d_dot = sd_circle(p, vec2<f32>(cx_box, cy_box), dot_r);
-                            let dm = (1.0 - smoothstep(-0.45 * px, 0.45 * px, d_dot)) * clamp(done_t * 1.4, 0.0, 1.0) * card_a;
-                            c_center = vec4<f32>(c_center.rgb + CHAMPAGNE * 1.20 * dm * c_center.a, c_center.a);
+                            let dm = (1.0 - smoothstep(-0.42 * px, 0.42 * px, d_dot)) * clamp(done_t * 1.4, 0.0, 1.0) * card_a;
+                            c_center = vec4<f32>(c_center.rgb + CHAMPAGNE * 1.05 * dm * c_center.a, c_center.a);
                         }
                     }
                 } else if kind == 5 {
                     let ring_c = vec2<f32>(cr.x - cr.z + 24.0 * px, cr.y - 8.0 * px);
                     let pr = (6.0 + 1.5 * abs(sin(u.time * 3.2))) * px;
-                    let d_r = sd_ring(p, ring_c, pr, 1.0 * px);
-                    let rm = (1.0 - smoothstep(-0.45 * px, 0.45 * px, d_r)) * card_a;
-                    c_center = vec4<f32>(c_center.rgb + CHAMPAGNE * 1.1 * rm * c_center.a, c_center.a);
+                    let d_r = sd_ring(p, ring_c, pr, 0.9 * px);
+                    let rm = (1.0 - smoothstep(-0.42 * px, 0.42 * px, d_r)) * card_a;
+                    c_center = vec4<f32>(c_center.rgb + CHAMPAGNE * 1.05 * rm * c_center.a, c_center.a);
                 }
 
-                // Close 'x' button with subtle hover lift
+                // Quiet Close 'x' (unintrusive at rest, frosted pill fades in on hover)
                 let xb = u.card_close[s];
                 if xb.w > 0.5 {
                     let d_xb = sd_circle(p, xb.xy, xb.z);
-                    let xbm = (1.0 - smoothstep(-0.42 * px, 0.42 * px, d_xb)) * card_a;
+                    let xbm = (1.0 - smoothstep(-0.42 * px, 0.42 * px, d_xb)) * card_a * close_h;
                     if xbm > 0.001 {
-                        let xb_col = mix(vec3<f32>(0.022, 0.024, 0.030), mix(vec3<f32>(0.045, 0.047, 0.056), CHAMPAGNE * 0.25, 0.35), close_h);
-                        c_center = vec4<f32>(mix(c_center.rgb, xb_col, xbm), c_center.a);
+                        let xb_col = mix(vec3<f32>(0.026, 0.028, 0.036), CHAMPAGNE * 0.14, close_h * 0.45);
+                        c_center = vec4<f32>(mix(c_center.rgb, xb_col, xbm * 0.85), c_center.a);
                     }
                     let q = rotate2d(p - xb.xy, 0.785);
-                    let dx1 = sd_round_box(q, vec2<f32>(0.0), vec2<f32>(2.9 * px, 0.62 * px), 0.3 * px);
-                    let dx2 = sd_round_box(q, vec2<f32>(0.0), vec2<f32>(0.62 * px, 2.9 * px), 0.3 * px);
-                    let xm = (1.0 - smoothstep(-0.4 * px, 0.4 * px, min(dx1, dx2))) * card_a;
-                    c_center = vec4<f32>(c_center.rgb + mix(COOL_WHITE, CHAMPAGNE * 1.2, close_h * 0.55) * xm * c_center.a, c_center.a);
+                    let dx1 = sd_round_box(q, vec2<f32>(0.0), vec2<f32>(2.55 * px, 0.52 * px), 0.3 * px);
+                    let dx2 = sd_round_box(q, vec2<f32>(0.0), vec2<f32>(0.52 * px, 2.55 * px), 0.3 * px);
+                    let xm = (1.0 - smoothstep(-0.4 * px, 0.4 * px, min(dx1, dx2))) * card_a * (0.44 + 0.56 * close_h);
+                    c_center = vec4<f32>(c_center.rgb + mix(COOL_WHITE * 0.85, CHAMPAGNE * 1.1, close_h * 0.45) * xm * c_center.a, c_center.a);
                 }
             }
 
             if u.plus_btn_rect.z > 2.0 {
                 let h_plus = u.island_fx.z;
-                let plus_bg = mix(vec3<f32>(0.013, 0.014, 0.019), GRAPHITE_INNER, h_plus);
-                let plus_rim = mix(HAIRLINE_COOL, mix(COOL_WHITE * 0.5, CHAMPAGNE * 0.85, 0.4), h_plus);
-                c_center = overlay_pill(c_center, p, u.plus_btn_rect, 11.0 * px, plus_bg, plus_rim, 0.25 + h_plus * 0.22, 0.94 * reveal);
+                let plus_bg = mix(vec3<f32>(0.005, 0.0055, 0.0075), vec3<f32>(0.018, 0.020, 0.026), h_plus);
+                let plus_rim = mix(vec3<f32>(0.15, 0.16, 0.20), mix(COOL_WHITE * 0.36, CHAMPAGNE * 0.65, 0.30), h_plus);
+                c_center = overlay_pill(c_center, p, u.plus_btn_rect, 11.0 * px, plus_bg, plus_rim, 0.045 + h_plus * 0.12, (0.55 + h_plus * 0.32) * reveal);
                 let pc = u.plus_btn_rect.xy;
-                let ps = 1.0 + h_plus * 0.12;
+                let ps = 1.0 + h_plus * 0.10;
                 let d_plus = min(
-                    sd_round_box(p, pc, vec2<f32>(5.2 * px * ps, 0.88 * px), 0.4 * px),
-                    sd_round_box(p, pc, vec2<f32>(0.88 * px, 5.2 * px * ps), 0.4 * px),
+                    sd_round_box(p, pc, vec2<f32>(4.8 * px * ps, 0.72 * px), 0.4 * px),
+                    sd_round_box(p, pc, vec2<f32>(0.72 * px, 4.8 * px * ps), 0.4 * px),
                 );
-                let pm = (1.0 - smoothstep(-0.42 * px, 0.42 * px, d_plus)) * reveal;
+                let pm = (1.0 - smoothstep(-0.40 * px, 0.40 * px, d_plus)) * reveal * (0.68 + h_plus * 0.32);
                 c_center = vec4<f32>(c_center.rgb + COOL_WHITE * pm * c_center.a, c_center.a);
             }
 
@@ -1078,9 +1129,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                         if i == 2 { h_pk = u.picker_hover.z; }
                         if i == 3 { h_pk = u.picker_hover.w; }
                         let spr = vec4<f32>(pr.xy, pr.zw * pick_scale);
-                        let pk_bg = mix(vec3<f32>(0.014, 0.015, 0.021), GRAPHITE_INNER, h_pk);
-                        let pk_rim = mix(vec3<f32>(0.30, 0.32, 0.38), mix(COOL_WHITE * 0.48, CHAMPAGNE * 0.9, 0.45), h_pk);
-                        c_center = overlay_pill(c_center, p, spr, 10.0 * px * pick_scale, pk_bg, pk_rim, 0.25 + h_pk * 0.24, 0.95 * pick_a);
+                        let pk_bg = mix(vec3<f32>(0.010, 0.011, 0.015), GRAPHITE_INNER, h_pk);
+                        let pk_rim = mix(vec3<f32>(0.18, 0.19, 0.24), mix(COOL_WHITE * 0.38, CHAMPAGNE * 0.75, 0.40), h_pk);
+                        c_center = overlay_pill(c_center, p, spr, 10.0 * px * pick_scale, pk_bg, pk_rim, 0.06 + h_pk * 0.14, 0.78 * pick_a);
                     }
                 }
             }
@@ -1088,7 +1139,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
 
     // =========================================================================
-    // 3. RIGHT BAR: Apple Pure Capsule (Dual Activity Rings, Network, Power, Volume, Control Center, Clock)
+    // 3. RIGHT BAR: Integrated Apple Smoked-Glass Status Capsule
     // =========================================================================
     let vol_pulse = u.anim.y;
     let vol_reveal = clamp(u.star_menu_fx.w, 0.0, 1.0);
@@ -1098,123 +1149,124 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let h_vol = u.hover_r.w;
     let h_ctrl = u.star_menu_fx.z;
     let h_clk = u.right_fx.x;
+    let pwr_pop = select(clamp(u.right_fx.w, 0.72, 1.15), 1.0, u.right_fx.w <= 0.01);
+    let right_press = select(0.0, press_amt, press_zone == 3);
     let ctrl_open = clamp(u.ctrl_fx.x, 0.0, 1.0);
-    let right_hover = max(max(max(h_tel, h_net), max(h_pwr, h_vol)), max(max(h_ctrl, h_clk), ctrl_open * 0.45));
+    let right_hover = max(max(max(h_tel, h_net), max(h_pwr, h_vol)), max(max(h_ctrl, h_clk), ctrl_open * 0.40));
 
-    let d_right = sd_round_box(p, u.right_rect.xy, u.right_rect.zw + vec2<f32>(vol_pulse * 0.95 * px, vol_pulse * 0.40 * px), u.radii.z);
+    let d_right = sd_round_box(p, u.right_rect.xy, u.right_rect.zw + vec2<f32>(vol_pulse * 0.85 * px - 0.48 * px * right_press, vol_pulse * 0.35 * px - 0.35 * px * right_press), u.radii.z);
     let d_right_drop = sd_round_box(p - vec2<f32>(0.0, 2.0 * px), u.right_rect.xy, u.right_rect.zw, u.radii.z);
-    var c_right = shade_smoked_glass(p, d_right, d_right_drop, u.right_rect.xy, u.right_rect.zw, right_hover * 0.45, vol_pulse * 0.30, vol_pulse * 0.42, opacity);
+    var c_right = shade_smoked_glass(p, d_right, d_right_drop, u.right_rect.xy, u.right_rect.zw, right_hover * 0.42 - right_press * 0.22, vol_pulse * 0.26, vol_pulse * 0.36, opacity, 0.0);
 
     if c_right.a > 0.001 && d_right < 0.0 {
         let cpu_norm = clamp(u.flags3.z, 0.0, 1.0);
         let ram_norm = clamp(u.flags3.w, 0.0, 1.0);
-        let hover_glass = vec3<f32>(0.032, 0.034, 0.043);
-        let hover_rim = COOL_WHITE * 0.36;
+        let hover_glass = vec3<f32>(0.025, 0.027, 0.035);
+        let hover_rim = COOL_WHITE * 0.28;
 
-        // 1) Hover-only borderless soft pills (zero clutter boxes at rest!)
+        // 1) Borderless soft frosted washes only on hover or active reveal (zero toolbar outlines!)
         if h_tel > 0.01 {
-            c_right = overlay_pill(c_right, p, u.telemetry_pill, 8.5 * px, hover_glass, hover_rim, 0.22, h_tel * 0.78);
+            c_right = overlay_pill(c_right, p, u.telemetry_pill, 8.5 * px, hover_glass, hover_rim, 0.04, h_tel * 0.65);
         }
         if h_net > 0.01 {
-            c_right = overlay_pill(c_right, p, u.network_pill, 8.5 * px, hover_glass, hover_rim, 0.22, h_net * 0.78);
+            c_right = overlay_pill(c_right, p, u.network_pill, 8.5 * px, hover_glass, hover_rim, 0.04, h_net * 0.65);
         }
         if h_pwr > 0.01 {
-            let pwr_rim = mix(hover_rim, CHAMPAGNE * 0.75, clamp(u.misc_state.y, 0.0, 1.0) * 0.55);
-            c_right = overlay_pill(c_right, p, u.power_pill, 8.5 * px, hover_glass, pwr_rim, 0.22, h_pwr * 0.78);
+            c_right = overlay_pill(c_right, p, u.power_pill, 8.5 * px, hover_glass, hover_rim, 0.04, h_pwr * 0.65);
         }
-        let vol_pill_a = max(h_vol, max(vol_reveal * 0.72, vol_pulse * 0.45));
+        let vol_pill_a = max(h_vol, max(vol_reveal * 0.68, vol_pulse * 0.40));
         if vol_pill_a > 0.01 {
-            let v_bg = mix(hover_glass, vec3<f32>(0.028, 0.029, 0.038), 1.0 - h_vol * 0.5);
-            let v_rim = mix(hover_rim, CHAMPAGNE * 0.85, vol_pulse * 0.75);
-            c_right = overlay_pill(c_right, p, u.volume_pill, 8.5 * px, v_bg, v_rim, 0.20 + vol_pulse * 0.22, vol_pill_a * 0.82);
+            let v_bg = mix(hover_glass, vec3<f32>(0.022, 0.024, 0.031), 0.5);
+            let v_rim = mix(hover_rim, CHAMPAGNE * 0.65, vol_pulse * 0.55);
+            c_right = overlay_pill(c_right, p, u.volume_pill, 8.5 * px, v_bg, v_rim, 0.04 + vol_pulse * 0.08, vol_pill_a * 0.72);
 
-            // Subtle fluid scrub tint inside expanded volume pill
-            let d_vp = sd_round_box(p, u.volume_pill.xy, u.volume_pill.zw, 8.5 * px);
-            let vp_m = 1.0 - smoothstep(-0.45 * px, 0.45 * px, d_vp);
-            if vp_m > 0.01 && u.flags2.w > 0.01 && vol_reveal > 0.05 {
-                let fill_x_max = (u.volume_pill.x - u.volume_pill.z) + (u.volume_pill.z * 2.0) * clamp(u.flags2.w, 0.0, 1.0);
-                let fill_m = (1.0 - smoothstep(fill_x_max - 0.7 * px, fill_x_max + 0.7 * px, p.x)) * vp_m;
-                let fill_tint = mix(vec3<f32>(0.012, 0.014, 0.018), CHAMPAGNE * 0.038, vol_pulse);
-                c_right = vec4<f32>(c_right.rgb + fill_tint * fill_m * vol_reveal, c_right.a);
+            // Delicate lower micro-rail volume bar inside expanded volume pill (no vertical seam!)
+            if vol_reveal > 0.05 {
+                let vb_y = u.volume_pill.y + 8.6 * px;
+                let vb_hw = u.volume_pill.z - 8.5 * px;
+                let vb_col = mix(COOL_WHITE * 0.68, CHAMPAGNE * 1.05, clamp(vol_pulse * 0.65, 0.0, 1.0));
+                c_right = draw_glass_bar(c_right, p, vec2<f32>(u.volume_pill.x, vb_y), vb_hw, 0.78 * px, u.flags2.w, vb_col, vol_reveal * 0.85);
             }
         }
-        let ctrl_pill_a = max(h_ctrl, ctrl_open * 0.88);
+        let ctrl_pill_a = max(h_ctrl * 0.65, ctrl_open * 0.78);
         if ctrl_pill_a > 0.01 {
-            let c_rim = mix(hover_rim, CHAMPAGNE * 0.82, ctrl_open * 0.75);
-            c_right = overlay_pill(c_right, p, u.controls_pill, 8.5 * px, hover_glass, c_rim, 0.24, ctrl_pill_a * 0.84);
+            let c_rim = mix(hover_rim, CHAMPAGNE * 0.65, ctrl_open * 0.65);
+            c_right = overlay_pill(c_right, p, u.controls_pill, 8.5 * px, hover_glass, c_rim, 0.05 + ctrl_open * 0.12, ctrl_pill_a);
         }
         if h_clk > 0.01 {
-            c_right = overlay_pill(c_right, p, u.clock_rect, 8.5 * px, hover_glass, hover_rim, 0.18, h_clk * 0.68);
+            c_right = overlay_pill(c_right, p, u.clock_rect, 8.5 * px, hover_glass, hover_rim, 0.035, h_clk * 0.56);
         }
 
-        // 2) Dual Concentric Apple Activity Rings (Outer = CPU %, Inner = RAM %)
+        // 2) Dual Concentric Apple Activity Rings (integrated subtle silver-graphite, chamfered high-load champagne)
         let tel_c = u.telemetry_pill.xy;
-        let track_col = vec3<f32>(0.058, 0.060, 0.072);
-        let d_outer_trk = sd_ring(p, tel_c, 7.1 * px, 0.76 * px);
-        let d_inner_trk = sd_ring(p, tel_c, 4.0 * px, 0.66 * px);
-        let m_outer_trk = 1.0 - smoothstep(-0.38 * px, 0.38 * px, d_outer_trk);
-        let m_inner_trk = 1.0 - smoothstep(-0.38 * px, 0.38 * px, d_inner_trk);
+        let track_col = vec3<f32>(0.042, 0.044, 0.054);
+        let d_outer_trk = sd_ring(p, tel_c, 6.8 * px, 0.66 * px);
+        let d_inner_trk = sd_ring(p, tel_c, 3.85 * px, 0.58 * px);
+        let m_outer_trk = 1.0 - smoothstep(-0.36 * px, 0.36 * px, d_outer_trk);
+        let m_inner_trk = 1.0 - smoothstep(-0.36 * px, 0.36 * px, d_inner_trk);
         c_right = vec4<f32>(c_right.rgb + track_col * max(m_outer_trk, m_inner_trk) * c_right.a, c_right.a);
 
-        let d_cpu_arc = sd_arc_cw(p, tel_c, 7.1 * px, 0.76 * px, cpu_norm);
-        let m_cpu_arc = 1.0 - smoothstep(-0.38 * px, 0.38 * px, d_cpu_arc);
-        let cpu_arc_col = mix(COOL_WHITE * 0.90, CHAMPAGNE * 1.15, smoothstep(0.62, 0.92, cpu_norm));
-        c_right = vec4<f32>(c_right.rgb + cpu_arc_col * (0.85 + h_tel * 0.15) * m_cpu_arc * c_right.a, c_right.a);
+        let d_cpu_arc = sd_arc_cw(p, tel_c, 6.8 * px, 0.66 * px, cpu_norm);
+        let m_cpu_arc = 1.0 - smoothstep(-0.36 * px, 0.36 * px, d_cpu_arc);
+        let cpu_arc_col = mix(COOL_WHITE * 0.76, CHAMPAGNE * 0.98, smoothstep(0.64, 0.92, cpu_norm));
+        c_right = vec4<f32>(c_right.rgb + cpu_arc_col * (0.82 + h_tel * 0.18) * m_cpu_arc * c_right.a, c_right.a);
 
-        let d_ram_arc = sd_arc_cw(p, tel_c, 4.0 * px, 0.66 * px, ram_norm);
-        let m_ram_arc = 1.0 - smoothstep(-0.38 * px, 0.38 * px, d_ram_arc);
-        let ram_arc_col = mix(vec3<f32>(0.50, 0.52, 0.58), CHAMPAGNE * 1.10, smoothstep(0.76, 0.95, ram_norm));
-        c_right = vec4<f32>(c_right.rgb + ram_arc_col * (0.88 + h_tel * 0.12) * m_ram_arc * c_right.a, c_right.a);
+        let d_ram_arc = sd_arc_cw(p, tel_c, 3.85 * px, 0.58 * px, ram_norm);
+        let m_ram_arc = 1.0 - smoothstep(-0.36 * px, 0.36 * px, d_ram_arc);
+        let ram_arc_col = mix(vec3<f32>(0.44, 0.46, 0.52), CHAMPAGNE * 0.95, smoothstep(0.76, 0.95, ram_norm));
+        c_right = vec4<f32>(c_right.rgb + ram_arc_col * (0.84 + h_tel * 0.16) * m_ram_arc * c_right.a, c_right.a);
 
-        // 3) Network Status Glyph (Apple Wi-Fi arcs or Wired Globe)
+        // 3) Network Status Glyph (quiet silver inside glass)
         let net_c = u.network_pill.xy;
         let is_net_up = u.ctrl_fx.y > 0.5;
         let is_wifi = u.right_fx.y > 0.5;
-        let d_net = select(sd_globe_icon(p, net_c, px), sd_wifi_icon(p, net_c, px), is_wifi);
-        let m_net = 1.0 - smoothstep(-0.40 * px, 0.40 * px, d_net);
-        let net_col = select(vec3<f32>(0.24, 0.25, 0.29), COOL_WHITE * (0.86 + h_net * 0.14), is_net_up);
+        let d_net = select(sd_globe_icon(p, net_c, px * 0.94), sd_wifi_icon(p, net_c, px * 0.94), is_wifi);
+        let m_net = 1.0 - smoothstep(-0.38 * px, 0.38 * px, d_net);
+        let net_col = select(vec3<f32>(0.22, 0.23, 0.27), COOL_WHITE * (0.74 + h_net * 0.24), is_net_up);
         c_right = vec4<f32>(c_right.rgb + net_col * m_net * c_right.a, c_right.a);
         if !is_net_up {
-            let d_off = sd_round_box(rotate2d(p - net_c, -0.785), vec2<f32>(0.0), vec2<f32>(5.5 * px, 0.52 * px), 0.26 * px);
-            let m_off = 1.0 - smoothstep(-0.38 * px, 0.38 * px, d_off);
-            c_right = vec4<f32>(c_right.rgb + vec3<f32>(0.36, 0.37, 0.42) * m_off * c_right.a, c_right.a);
+            let d_off = sd_round_box(rotate2d(p - net_c, -0.785), vec2<f32>(0.0), vec2<f32>(5.2 * px, 0.48 * px), 0.25 * px);
+            let m_off = 1.0 - smoothstep(-0.36 * px, 0.36 * px, d_off);
+            c_right = vec4<f32>(c_right.rgb + vec3<f32>(0.34, 0.35, 0.40) * m_off * c_right.a, c_right.a);
         }
 
-        // 4) Power Profile Glyph (Eco Leaf / Balanced Gauge / Performance Bolt)
+        // 4) Power Profile Glyph (smooth elastic pop on transition, muted champagne accent)
         let pwr_c = u.power_pill.xy;
         let pwr_mode = u.ctrl_fx.w;
-        let d_pwr = sd_power_icon(p, pwr_c, px, pwr_mode);
-        let m_pwr = 1.0 - smoothstep(-0.40 * px, 0.40 * px, d_pwr);
+        let pwr_p = pwr_c + (p - pwr_c) / pwr_pop;
+        let d_pwr = sd_power_icon(pwr_p, pwr_c, px * 0.93, pwr_mode);
+        let m_pwr = 1.0 - smoothstep(-0.38 * px, 0.38 * px, d_pwr);
+        let perf_rest_col = mix(COOL_WHITE * 0.72, CHAMPAGNE * 0.85, 0.58 + h_pwr * 0.28);
         let pwr_col = select(
-            select(vec3<f32>(0.42, 0.58, 0.48), COOL_WHITE * 0.86, pwr_mode > 0.5),
-            CHAMPAGNE * 1.15,
+            select(vec3<f32>(0.38, 0.50, 0.42), COOL_WHITE * (0.74 + h_pwr * 0.24), pwr_mode > 0.5),
+            perf_rest_col,
             pwr_mode > 1.5,
-        ) * (0.88 + h_pwr * 0.14);
+        );
         c_right = vec4<f32>(c_right.rgb + pwr_col * m_pwr * c_right.a, c_right.a);
 
         // 5) Volume Apple SF-Symbol Speaker (smoothly slides left inside expanding pill)
         let spk_c = vec2<f32>(u.volume_pill.x - u.volume_pill.z + 13.0 * px, u.volume_pill.y);
-        let d_spk = sd_speaker_icon(p, spk_c, px, u.flags2.w, u.ws_flags.x > 0.5);
-        let spk_m = 1.0 - smoothstep(-0.40 * px, 0.40 * px, d_spk);
-        let spk_col = mix(COOL_WHITE * (0.86 + h_vol * 0.14), CHAMPAGNE * 1.15, vol_pulse * 0.55);
+        let d_spk = sd_speaker_icon(p, spk_c, px * 0.94, u.flags2.w, u.ws_flags.x > 0.5);
+        let spk_m = 1.0 - smoothstep(-0.38 * px, 0.38 * px, d_spk);
+        let spk_col = mix(COOL_WHITE * (0.74 + max(h_vol, vol_reveal * 0.5) * 0.22), CHAMPAGNE * 1.02, vol_pulse * 0.45);
         c_right = vec4<f32>(c_right.rgb + spk_col * spk_m * c_right.a, c_right.a);
 
-        // 6) Control Center Dual Toggle Sliders (clean macOS proportions)
+        // 6) Control Center Dual Toggle Sliders (slimmer macOS knob proportions)
         let cc = u.controls_pill.xy;
         let sl_top = min(
-            sd_round_box(p, cc + vec2<f32>(0.0, -2.6 * px), vec2<f32>(4.9 * px, 0.58 * px), 0.4 * px),
-            sd_circle(p, cc + vec2<f32>(-2.1 * px, -2.6 * px), 1.42 * px),
+            sd_round_box(p, cc + vec2<f32>(0.0, -2.5 * px), vec2<f32>(4.6 * px, 0.50 * px), 0.38 * px),
+            sd_circle(p, cc + vec2<f32>(-1.9 * px, -2.5 * px), 1.28 * px),
         );
         let sl_bot = min(
-            sd_round_box(p, cc + vec2<f32>(0.0, 2.6 * px), vec2<f32>(4.9 * px, 0.58 * px), 0.4 * px),
-            sd_circle(p, cc + vec2<f32>(2.1 * px, 2.6 * px), 1.42 * px),
+            sd_round_box(p, cc + vec2<f32>(0.0, 2.5 * px), vec2<f32>(4.6 * px, 0.50 * px), 0.38 * px),
+            sd_circle(p, cc + vec2<f32>(1.9 * px, 2.5 * px), 1.28 * px),
         );
-        let sl_m = 1.0 - smoothstep(-0.40 * px, 0.40 * px, min(sl_top, sl_bot));
-        let sl_col = mix(COOL_WHITE * (0.86 + h_ctrl * 0.14), CHAMPAGNE * 1.15, ctrl_open * 0.65);
+        let sl_m = 1.0 - smoothstep(-0.38 * px, 0.38 * px, min(sl_top, sl_bot));
+        let sl_col = mix(COOL_WHITE * (0.74 + h_ctrl * 0.24), CHAMPAGNE * 0.98, ctrl_open * 0.58);
         c_right = vec4<f32>(c_right.rgb + sl_col * sl_m * c_right.a, c_right.a);
 
-        // 7) Whisper-soft hairline before Clock
-        c_right = draw_hairline_sep(c_right, p, u.controls_pill.x + u.controls_pill.z + 5.0 * px, u.right_rect.y, 6.5 * px);
+        // 7) Whisper-soft feathered divider before Clock
+        c_right = draw_hairline_sep(c_right, p, u.controls_pill.x + u.controls_pill.z + 5.0 * px, u.right_rect.y, 5.5 * px);
     }
 
     // =========================================================================
@@ -1225,7 +1277,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if pal_t > 0.01 && u.palette_rect.z > 4.0 {
         let d_pal = sd_round_box(p, u.palette_rect.xy, u.palette_rect.zw, 16.0 * px);
         let d_pal_drop = sd_round_box(p - vec2<f32>(0.0, 4.0 * px), u.palette_rect.xy, u.palette_rect.zw, 16.0 * px);
-        c_palette = shade_smoked_glass(p, d_pal, d_pal_drop, u.palette_rect.xy, u.palette_rect.zw, 0.12, 0.0, 0.16, 0.96 * pal_t);
+        c_palette = shade_smoked_glass(p, d_pal, d_pal_drop, u.palette_rect.xy, u.palette_rect.zw, 0.12, 0.0, 0.14, 0.96 * pal_t, 0.4);
         if c_palette.a > 0.001 && d_pal < 0.0 {
             let search_y = u.palette_rect.y - u.palette_rect.w + 46.0 * px;
             c_palette = draw_hairline_sep(c_palette, p, u.palette_rect.x, search_y, 0.5 * px);
@@ -1261,7 +1313,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         );
         let d_sm = sd_round_box(p, sm_c, sm_half, 13.0 * px);
         let d_sm_drop = sd_round_box(p - vec2<f32>(0.0, 4.0 * px), sm_c, sm_half, 13.0 * px);
-        c_star_menu = shade_smoked_glass(p, d_sm, d_sm_drop, sm_c, sm_half, 0.08, 0.0, 0.20, 0.96 * star_t);
+        c_star_menu = shade_smoked_glass(p, d_sm, d_sm_drop, sm_c, sm_half, 0.08, 0.0, 0.16, 0.96 * star_t, 0.35);
         if c_star_menu.a > 0.001 && d_sm < 0.0 {
             if u.star_menu_fx.y > 0.5 && u.star_sel_rect.z > 2.0 {
                 c_star_menu = overlay_pill(
@@ -1301,7 +1353,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         );
         let d_cc = sd_round_box(p, cc_c, cc_half, 15.0 * px);
         let d_cc_drop = sd_round_box(p - vec2<f32>(0.0, 4.0 * px), cc_c, cc_half, 15.0 * px);
-        c_ctrl = shade_smoked_glass(p, d_cc, d_cc_drop, cc_c, cc_half, 0.08, 0.0, 0.18, 0.96 * ctrl_t);
+        c_ctrl = shade_smoked_glass(p, d_cc, d_cc_drop, cc_c, cc_half, 0.08, 0.0, 0.14, 0.96 * ctrl_t, 0.35);
         if c_ctrl.a > 0.001 && d_cc < 0.0 {
             let tile_base = vec3<f32>(0.011, 0.012, 0.016);
             // 4 Tiles: [0] Net, [1] BT, [2] Wallpaper, [3] Display

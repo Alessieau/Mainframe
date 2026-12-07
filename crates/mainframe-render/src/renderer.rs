@@ -238,6 +238,9 @@ struct MonitorSurface {
     vol_reveal_hold_until: Option<Instant>,
     hover_ws: [Spring; 9],
     press_spring: Spring,
+    pressed_zone: u8,
+    pwr_pop: Spring,
+    last_pwr_idx: usize,
     star_menu_t: Spring,
     star_sel_y: Spring,
     star_hovered_idx: Option<usize>,
@@ -282,6 +285,7 @@ struct MonitorSurface {
     star_spin_speed: f32,
     last_vol_seen: u8,
     hovered_center: bool,
+    hover_center_since: Option<Instant>,
     hover_grace_until: Option<Instant>,
     last_hit_boxes: IslandHitBoxes,
 }
@@ -736,6 +740,9 @@ impl GpuOverlaySystem {
             vol_reveal_hold_until: None,
             hover_ws: std::array::from_fn(|_| Spring::new(0.0, SpringConfig::MICRO)),
             press_spring: Spring::new(0.0, SpringConfig::MICRO),
+            pressed_zone: 0,
+            pwr_pop: Spring::new(1.0, SpringConfig::APPLE_POP),
+            last_pwr_idx: usize::MAX,
             star_menu_t: Spring::new(0.0, SpringConfig::APPLE_POP),
             star_sel_y: Spring::new(72.0, SpringConfig::FLUID_SLIDE),
             star_hovered_idx: None,
@@ -782,6 +789,7 @@ impl GpuOverlaySystem {
             star_spin_speed: 0.0,
             last_vol_seen: 255,
             hovered_center: false,
+            hover_center_since: None,
             hover_grace_until: None,
             last_hit_boxes: hit_boxes,
         }
@@ -845,8 +853,15 @@ impl GpuOverlaySystem {
     pub fn force_collapse_island(&mut self) {
         for ms in self.surfaces.values_mut() {
             ms.hovered_center = false;
+            ms.hover_center_since = None;
             ms.hover_grace_until = None;
         }
+    }
+
+    pub fn is_center_expanded(&self) -> bool {
+        self.surfaces
+            .values()
+            .any(|ms| ms.is_primary && ms.center_spring.height.value > 52.0 * ms.window.scale)
     }
 
     pub fn poll_inputs(&mut self) -> (Vec<BarAction>, Vec<LauncherInput>, Option<ContextAction>) {
@@ -884,6 +899,38 @@ impl GpuOverlaySystem {
                             actions.push(BarAction::CloseIsland);
                         }
                         continue;
+                    };
+                    let press_zone: u8 = match target {
+                        HitTarget::LeftBrandStar
+                        | HitTarget::LeftLinkMonitors
+                        | HitTarget::LeftLayoutBadge
+                        | HitTarget::LeftSpace(_) => 1,
+                        HitTarget::CenterIsland
+                        | HitTarget::RemoveWidget(_)
+                        | HitTarget::ToggleWidgetPicker
+                        | HitTarget::AddWidget(_)
+                        | HitTarget::TimerPlayPause
+                        | HitTarget::TimerReset
+                        | HitTarget::TimerAdd5Min
+                        | HitTarget::CenterMediaPrev
+                        | HitTarget::CenterMediaPlayPause
+                        | HitTarget::CenterMediaNext
+                        | HitTarget::SysProfileToggle
+                        | HitTarget::TaskRow(_) => 2,
+                        HitTarget::RightTelemetryArea
+                        | HitTarget::RightNetworkArea
+                        | HitTarget::RightPowerBadge
+                        | HitTarget::RightVolumeArea
+                        | HitTarget::RightControlCenter => 3,
+                        HitTarget::RightClock
+                        | HitTarget::PaletteRow(_)
+                        | HitTarget::StarMenuRow(_)
+                        | HitTarget::CtrlNet
+                        | HitTarget::CtrlBluetooth
+                        | HitTarget::CtrlPowerSeg(_)
+                        | HitTarget::CtrlWallpaper
+                        | HitTarget::CtrlDisplay
+                        | HitTarget::CtrlSoundSettings => 0,
                     };
                     let act = match target {
                         HitTarget::LeftBrandStar => BarAction::ToggleStarMenu,
@@ -1011,8 +1058,11 @@ impl GpuOverlaySystem {
                         HitTarget::CtrlDisplay => BarAction::OpenDisplaySettings,
                         HitTarget::CtrlSoundSettings => BarAction::OpenSoundSettings,
                     };
-                    ms.press_spring.snap(1.0);
-                    ms.press_spring.set_target(0.0);
+                    if press_zone != 0 {
+                        ms.pressed_zone = press_zone;
+                        ms.press_spring.snap(0.72);
+                        ms.press_spring.set_target(1.0);
+                    }
                     actions.push(act);
                 }
                 RawOverlayEvent::RightClick { hwnd, x, y } => {
@@ -1150,12 +1200,12 @@ impl GpuOverlaySystem {
                 continue;
             };
 
-            // Hide Secondary Monitor pill completely when monitors are Linked!
+            // Hide overlay bar when a fullscreen game/video/forced fullscreen owns this monitor,
+            // or hide secondary workspace pill when monitors are Linked!
             let should_show = if ms.is_primary {
-                !(mon_state.fullscreen_bypass && self.config.auto_bypass_fullscreen_games)
+                !mon_state.fullscreen_bypass
             } else {
-                !state.link_monitors
-                    && !(mon_state.fullscreen_bypass && self.config.auto_bypass_fullscreen_games)
+                !state.link_monitors && !mon_state.fullscreen_bypass
             };
 
             if !should_show {
@@ -1311,9 +1361,34 @@ impl GpuOverlaySystem {
             let show_star = ms.is_primary && (star_open || ms.star_menu_t.value > 0.02);
             let show_ctrl = ms.is_primary && (ctrl_open || ms.ctrl_t.value > 0.02);
 
-            let cursor = ms
-                .window
-                .update_hit_test(&ms.last_hit_boxes.interactive_rects());
+            let live_center = Rect::new(
+                ms.center_spring.x.value.round() as i32,
+                ms.center_spring.y.value.round() as i32,
+                ms.center_spring.width.value.round() as i32,
+                ms.center_spring.height.value.round() as i32,
+            );
+            let mut live_hit_rects = if ms.last_hit_boxes.is_secondary {
+                vec![ms.last_hit_boxes.left]
+            } else {
+                let mut v = vec![ms.last_hit_boxes.left, live_center, ms.last_hit_boxes.right];
+                if let Some(pal) = ms.last_hit_boxes.palette_rect {
+                    v.push(pal);
+                }
+                if let Some(sm) = ms.last_hit_boxes.star_menu_rect {
+                    v.push(sm);
+                }
+                if let Some(cc) = ms.last_hit_boxes.ctrl_center_rect {
+                    v.push(cc);
+                }
+                v
+            };
+            if ms.is_primary && live_center.width <= 0 {
+                live_hit_rects.retain(|r| r.width > 0 && r.height > 0);
+            }
+            let cursor = ms.window.update_hit_test(&live_hit_rects);
+            if cursor.is_some() {
+                animating = true;
+            }
             let hover_target = cursor.and_then(|(x, y)| ms.last_hit_boxes.hit_test(x, y));
 
             ms.hover_star.set_target(if hover_target == Some(HitTarget::LeftBrandStar) { 1.0 } else { 0.0 });
@@ -1478,13 +1553,27 @@ impl GpuOverlaySystem {
                     | ms.hover_card[idx].step_with_motion(dt, reduced_motion);
             }
 
-            let cursor_in_center = ms.is_primary
+            let in_center_now = ms.is_primary
                 && !pal_open
                 && !star_open
                 && !ctrl_open
-                && cursor
-                    .map(|(x, y)| ms.last_hit_boxes.center.contains(x as i32, y as i32))
-                    .unwrap_or(false);
+                && cursor.is_some_and(|(x, y)| live_center.contains(x as i32, y as i32));
+            if !in_center_now {
+                ms.hover_center_since = None;
+            } else if ms.hover_center_since.is_none() {
+                ms.hover_center_since = Some(now);
+            }
+            let cur_expand_t =
+                ((ms.center_spring.height.value / ms.window.scale - 34.0) / 114.0).clamp(0.0, 1.0);
+            let already_expanded =
+                ms.hovered_center || state.island_expanded_pinned || cur_expand_t > 0.18;
+            let dwell_ok = ms
+                .hover_center_since
+                .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(120));
+            let cursor_in_center = in_center_now && (already_expanded || dwell_ok);
+            if in_center_now && !already_expanded {
+                animating = true;
+            }
 
             ms.hover_center
                 .set_target(if cursor_in_center { 1.0 } else { 0.0 });
@@ -1580,12 +1669,23 @@ impl GpuOverlaySystem {
             }
             animating |= ms.ws_slider_x.step_with_motion(dt, reduced_motion);
 
-            // Control Center Power switcher slider
+            // Control Center Power switcher slider & kinetic power change pop
             let active_pwr_idx = match state.system.power_profile {
                 PowerProfile::PowerSaver | PowerProfile::Unknown => 0usize,
                 PowerProfile::Balanced => 1,
                 PowerProfile::HighPerformance => 2,
             };
+            if ms.last_pwr_idx != active_pwr_idx {
+                if ms.last_pwr_idx != usize::MAX {
+                    ms.pwr_pop.snap(0.72);
+                    ms.pwr_pop.set_target(1.0);
+                }
+                ms.last_pwr_idx = active_pwr_idx;
+            }
+            animating |= ms.pwr_pop.step_with_motion(dt, reduced_motion);
+            if ms.press_spring.value <= 0.02 && ms.press_spring.target <= 0.02 {
+                ms.pressed_zone = 0;
+            }
             if show_ctrl {
                 let target_pr = layout.ctrl_pwr_rects[active_pwr_idx];
                 let tx = target_pr.x as f32 + target_pr.width as f32 * 0.5;
@@ -1964,8 +2064,8 @@ impl GpuOverlaySystem {
                 right_fx: [
                     ms.hover_clock.value,
                     if state.system.network.is_wifi { 1.0 } else { 0.0 },
-                    0.0,
-                    0.0,
+                    ms.pressed_zone as f32,
+                    ms.pwr_pop.value,
                 ],
                 greeting_fx: [
                     match state.greeting.kind {
@@ -2004,13 +2104,16 @@ impl GpuOverlaySystem {
 
             let mut text_areas = Vec::new();
             for (i, ws_pill) in layout.ws_pills.iter().enumerate() {
-                let col = if i == active_idx {
-                    Color::rgb(245, 245, 247)
-                } else if ms.hover_ws[i].value > 0.25 {
-                    Color::rgb(212, 212, 218)
-                } else {
-                    Color::rgb(161, 161, 170)
-                };
+                let pill_cx = ws_pill.x as f32 + ws_pill.width as f32 * 0.5;
+                let dist = (ms.ws_slider_x.value - pill_cx).abs();
+                let act_prox = (1.0 - dist / (26.0 * sc)).clamp(0.0, 1.0);
+                let hover_prox = ms.hover_ws[i].value.clamp(0.0, 1.0);
+                let mix_t = act_prox.max(hover_prox * 0.48);
+                let col = Color::rgb(
+                    (164.0 + mix_t * 81.0).round() as u8,
+                    (165.0 + mix_t * 80.0).round() as u8,
+                    (174.0 + mix_t * 73.0).round() as u8,
+                );
                 let ws_tw = measured_line_w(&ms.ws_bufs[i]);
                 let ws_tx = ws_pill.x as f32 + (ws_pill.width as f32 - ws_tw).max(0.0) * 0.5;
                 text_areas.push(area(
@@ -2026,11 +2129,15 @@ impl GpuOverlaySystem {
                 let compact_text = if state.system.media.is_active() {
                     truncate_ascii(&state.system.media.title, 25)
                 } else if state.system.call.active {
-                    format!("IN CALL  {}", truncate_ascii(&state.system.call.app_name, 14))
+                    format!("Call  {}", truncate_ascii(&state.system.call.app_name, 14))
                 } else if state.pomodoro.running {
-                    format!("FOCUS  {:02}:{:02}", state.pomodoro.remaining_secs / 60, state.pomodoro.remaining_secs % 60)
+                    format!("Timer  {:02}:{:02}", state.pomodoro.remaining_secs / 60, state.pomodoro.remaining_secs % 60)
                 } else if !state.active_widgets.is_empty() {
-                    format!("{} WIDGETS", state.active_widgets.len())
+                    if state.active_widgets.len() == 1 {
+                        "1 Widget".to_string()
+                    } else {
+                        format!("{} Widgets", state.active_widgets.len())
+                    }
                 } else {
                     String::new()
                 };
@@ -2040,7 +2147,7 @@ impl GpuOverlaySystem {
                 shape_buf(&mut ms.center_buf, &mut self.font_system, &compact_text, &semi_ui, (c_w - 58.0 * sc).max(40.0), 24.0 * sc);
 
                 let rem = state.pomodoro.remaining_secs;
-                shape_buf(&mut ms.timer_hdr_buf, &mut self.font_system, if state.pomodoro.running { "RUNNING" } else { "TIMER" }, &semi_ui, 140.0 * sc, 16.0 * sc);
+                shape_buf(&mut ms.timer_hdr_buf, &mut self.font_system, if state.pomodoro.running { "Running" } else { "Timer" }, &semi_ui, 140.0 * sc, 16.0 * sc);
                 shape_buf(&mut ms.timer_val_buf, &mut self.font_system, &format!("{:02}:{:02}", rem / 60, rem % 60), &bold_ui, 140.0 * sc, 40.0 * sc);
 
                 let m_title = if state.system.media.is_active() { truncate_ascii(&state.system.media.title, 18) } else { "No Media".to_string() };
@@ -2056,18 +2163,37 @@ impl GpuOverlaySystem {
                 shape_buf(&mut ms.media_artist_buf, &mut self.font_system, &m_artist, &med_ui, 145.0 * sc, 18.0 * sc);
                 shape_buf(&mut ms.media_time_buf, &mut self.font_system, &m_time, &med_ui, 140.0 * sc, 16.0 * sc);
 
-                shape_buf(&mut ms.sys_cpu_buf, &mut self.font_system, &format!("CPU          {:>3.0}%", state.system.cpu_percent), &med_ui, 160.0 * sc, 18.0 * sc);
-                shape_buf(&mut ms.sys_ram_buf, &mut self.font_system, &format!("RAM   {:.1}/{:.0}G", state.system.ram_used_gb, state.system.ram_total_gb), &med_ui, 160.0 * sc, 18.0 * sc);
-                shape_buf(&mut ms.sys_net_buf, &mut self.font_system, &format!("DN {}  UP {}", fmt_rate(state.system.net_down_kbps), fmt_rate(state.system.net_up_kbps)), &med_ui, 165.0 * sc, 16.0 * sc);
-                shape_buf(&mut ms.sys_mode_buf, &mut self.font_system, &format!("{}  //  {}", state.profile.label(), if state.system.wsl.running_distros.is_empty() { "LOCAL" } else { "WSL2" }), &semi_ui, 160.0 * sc, 16.0 * sc);
+                shape_buf(&mut ms.sys_cpu_buf, &mut self.font_system, &format!("CPU   {:>3.0}%", state.system.cpu_percent), &med_ui, 160.0 * sc, 18.0 * sc);
+                shape_buf(&mut ms.sys_ram_buf, &mut self.font_system, &format!("RAM   {:.1} / {:.0}G", state.system.ram_used_gb, state.system.ram_total_gb), &med_ui, 160.0 * sc, 18.0 * sc);
+                shape_buf(&mut ms.sys_net_buf, &mut self.font_system, &format!("↓ {}   ↑ {}", fmt_rate(state.system.net_down_kbps), fmt_rate(state.system.net_up_kbps)), &med_ui, 165.0 * sc, 16.0 * sc);
+                let prof_short = match state.profile {
+                    WorkspaceProfile::ForgeGaming => "Forge",
+                    WorkspaceProfile::CloudInfra => "Cloud",
+                };
+                shape_buf(
+                    &mut ms.sys_mode_buf,
+                    &mut self.font_system,
+                    &format!(
+                        "{} · {}",
+                        prof_short,
+                        if state.system.wsl.running_distros.is_empty() {
+                            "Local"
+                        } else {
+                            "WSL2"
+                        }
+                    ),
+                    &semi_ui,
+                    160.0 * sc,
+                    16.0 * sc,
+                );
 
-                shape_buf(&mut ms.tasks_hdr_buf, &mut self.font_system, "TASKS", &semi_ui, 140.0 * sc, 16.0 * sc);
+                shape_buf(&mut ms.tasks_hdr_buf, &mut self.font_system, "Tasks", &semi_ui, 140.0 * sc, 16.0 * sc);
                 for (i, tbuf) in ms.task_row_bufs.iter_mut().enumerate() {
-                    let txt = state.tasks.get(i).map(|t| truncate_ascii(&t.title, 18)).unwrap_or_default();
-                    shape_buf(tbuf, &mut self.font_system, &txt, &med_ui, 150.0 * sc, 18.0 * sc);
+                    let txt = state.tasks.get(i).map(|t| truncate_ascii(&t.title, 22)).unwrap_or_default();
+                    shape_buf(tbuf, &mut self.font_system, &txt, &med_ui, 158.0 * sc, 18.0 * sc);
                 }
 
-                shape_buf(&mut ms.call_hdr_buf, &mut self.font_system, "ACTIVE CALL", &semi_ui, 140.0 * sc, 16.0 * sc);
+                shape_buf(&mut ms.call_hdr_buf, &mut self.font_system, "In Call", &semi_ui, 140.0 * sc, 16.0 * sc);
                 shape_buf(&mut ms.call_app_buf, &mut self.font_system, &state.system.call.app_name, &bold_ui, 150.0 * sc, 24.0 * sc);
 
                 for (i, (_, kind)) in layout.picker_rects.iter().take(4).enumerate() {
@@ -2076,20 +2202,10 @@ impl GpuOverlaySystem {
 
                 // Right Bar crisp unified Apple typography (Clock + revealable Volume %)
                 let live_vol_pct = (ms.vol_spring.value * 100.0).round().clamp(0.0, 100.0) as u8;
-                let vol_str = if state.system.muted {
+                let vol_str = if state.system.muted || live_vol_pct == 0 {
                     "MUTE".to_string()
                 } else {
                     format!("{}%", live_vol_pct)
-                };
-                let clock_str = if state.system.local_weekday_short.is_empty()
-                    || state.system.local_weekday_short == "---"
-                {
-                    state.system.local_time_hhmm.clone()
-                } else {
-                    format!(
-                        "{} {}",
-                        state.system.local_weekday_short, state.system.local_time_hhmm
-                    )
                 };
                 shape_buf(
                     &mut ms.vol_buf,
@@ -2099,21 +2215,44 @@ impl GpuOverlaySystem {
                     44.0 * sc,
                     16.0 * sc,
                 );
-                shape_buf(
-                    &mut ms.clock_buf,
-                    &mut self.font_system,
-                    &clock_str,
-                    &semi_ui,
-                    76.0 * sc,
-                    16.0 * sc,
+                let h_lift = ms.hover_clock.value.clamp(0.0, 1.0);
+                let day_col = Color::rgb(
+                    (156.0 + h_lift * 34.0).round() as u8,
+                    (158.0 + h_lift * 34.0).round() as u8,
+                    (168.0 + h_lift * 34.0).round() as u8,
                 );
+                let time_col = Color::rgb(
+                    (236.0 + h_lift * 12.0).round() as u8,
+                    (236.0 + h_lift * 12.0).round() as u8,
+                    (242.0 + h_lift * 10.0).round() as u8,
+                );
+                ms.clock_buf.set_size(Some(84.0 * sc), Some(16.0 * sc));
+                if state.system.local_weekday_short.is_empty()
+                    || state.system.local_weekday_short == "---"
+                {
+                    ms.clock_buf.set_text(
+                        &state.system.local_time_hhmm,
+                        &semi_ui.clone().color(time_col),
+                        Shaping::Advanced,
+                        None,
+                    );
+                } else {
+                    let day_prefix = format!("{} ", state.system.local_weekday_short);
+                    let spans = [
+                        (day_prefix.as_str(), med_ui.clone().color(day_col)),
+                        (state.system.local_time_hhmm.as_str(), semi_ui.clone().color(time_col)),
+                    ];
+                    ms.clock_buf
+                        .set_rich_text(spans, &med_ui, Shaping::Advanced, None);
+                }
+                ms.clock_buf.shape_until_scroll(&mut self.font_system, false);
 
                 let vol_alpha = (ms.vol_reveal.value.clamp(0.0, 1.0) * 242.0).round() as u8;
                 if vol_alpha > 4 {
                     let vol_tw = measured_line_w(&ms.vol_buf);
                     let vx = (layout.volume_pill.right() as f32 - 8.0 * sc - vol_tw)
                         .max(layout.volume_pill.x as f32 + 21.0 * sc);
-                    let vy = layout.volume_pill.y as f32 + 4.0 * sc;
+                    let vy = layout.volume_pill.y as f32 + 3.5 * sc;
                     text_areas.push(area(
                         &ms.vol_buf,
                         vx,

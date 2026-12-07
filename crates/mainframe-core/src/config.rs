@@ -86,6 +86,7 @@ pub struct HotkeyConfig {
     pub toggle_profile: String,
     pub toggle_layout_mode: String,
     pub toggle_window_floating: String,
+    pub toggle_fullscreen: String,
     pub toggle_link_monitors: String,
     pub focus_left: String,
     pub focus_right: String,
@@ -123,6 +124,7 @@ impl Default for HotkeyConfig {
             toggle_profile: "Win+Shift+W".to_string(),
             toggle_layout_mode: "Win+Shift+Space".to_string(),
             toggle_window_floating: "Win+F".to_string(),
+            toggle_fullscreen: "Win+Shift+F".to_string(),
             toggle_link_monitors: "Win+Shift+M".to_string(),
             focus_left: "Win+Left".to_string(),
             focus_right: "Win+Right".to_string(),
@@ -263,6 +265,7 @@ mod tests {
         let parsed: MainframeConfig = toml::from_str(&raw).unwrap();
         assert_eq!(parsed.outer_gap, cfg.outer_gap);
         assert_eq!(parsed.hotkeys.toggle_launcher, "Win+Space");
+        assert_eq!(parsed.hotkeys.toggle_fullscreen, "Win+Shift+F");
         assert!(parsed.link_monitors_workspaces);
     }
 

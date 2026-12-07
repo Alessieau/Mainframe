@@ -4,15 +4,16 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
+use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, HRGN, RGN_OR, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE,
     GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, IsWindow,
-    LoadCursorW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CHAR,
-    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCHITTEST,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    LoadCursorW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WM_CHAR, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Interface, PCWSTR, w};
 
@@ -40,10 +41,11 @@ pub struct DCompWindow {
     pub dcomp_device: IDCompositionDevice,
     pub dcomp_target: IDCompositionTarget,
     pub dcomp_visual: IDCompositionVisual,
-    click_through: bool,
     interactive_focus: bool,
     prev_foreground: Option<HWND>,
     visible: bool,
+    last_rgn_rects: Vec<Rect>,
+    rgn_full_window: bool,
 }
 
 impl DCompWindow {
@@ -85,8 +87,7 @@ impl DCompWindow {
         let ex_style = WS_EX_NOREDIRECTIONBITMAP
             | WS_EX_TOOLWINDOW
             | WS_EX_TOPMOST
-            | WS_EX_NOACTIVATE
-            | WS_EX_TRANSPARENT;
+            | WS_EX_NOACTIVATE;
 
         let hwnd = unsafe {
             let hinstance =
@@ -107,6 +108,14 @@ impl DCompWindow {
             )
             .map_err(|e| format!("CreateWindowExW: {e}"))?
         };
+
+        // Start with an empty click-through HRGN so transparent gaps never eat browser clicks at startup.
+        unsafe {
+            let empty = CreateRectRgn(0, 0, 0, 0);
+            if !empty.0.is_null() {
+                let _ = SetWindowRgn(hwnd, Some(empty), false);
+            }
+        }
 
         let dcomp_device: IDCompositionDevice = unsafe {
             DCompositionCreateDevice(None).map_err(|e| format!("DCompositionCreateDevice: {e}"))?
@@ -151,10 +160,11 @@ impl DCompWindow {
             dcomp_device,
             dcomp_target,
             dcomp_visual,
-            click_through: true,
             interactive_focus: false,
             prev_foreground: None,
             visible: initially_visible,
+            last_rgn_rects: Vec::new(),
+            rgn_full_window: false,
         })
     }
 
@@ -210,14 +220,35 @@ impl DCompWindow {
                 if !fg.0.is_null() && fg != self.hwnd {
                     self.prev_foreground = Some(fg);
                 }
-                let next = cur & !((WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) as isize);
+                let next = cur & !(WS_EX_NOACTIVATE.0 as isize);
                 let _ = SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next);
-                self.click_through = false;
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+                let _ = SetWindowRgn(self.hwnd, None, false);
+                self.rgn_full_window = true;
+                self.last_rgn_rects.clear();
                 let _ = SetForegroundWindow(self.hwnd);
             } else {
-                let next = cur | ((WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) as isize);
+                let next = cur | (WS_EX_NOACTIVATE.0 as isize);
                 let _ = SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next);
-                self.click_through = true;
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+                self.rgn_full_window = false;
+                self.sync_window_region(&[], 0);
                 if let Some(prev) = self.prev_foreground.take()
                     && IsWindow(Some(prev)).as_bool()
                 {
@@ -227,21 +258,14 @@ impl DCompWindow {
         }
     }
 
-    /// Toggles `WS_EX_TRANSPARENT` dynamically so gaps between floating surfaces
-    /// pass 100% of clicks through to windows underneath.
+    /// Updates exact Win32 `HRGN` masks around floating capsules/menus so all gaps & areas
+    /// beneath the top bars pass clicks straight through at kernel speed (even without WS_EX_LAYERED).
     pub fn update_hit_test(&mut self, hit_rects: &[Rect]) -> Option<(f32, f32)> {
         if !self.visible {
             return None;
         }
-        if self.interactive_focus {
-            let mut pt = POINT::default();
-            unsafe {
-                if GetCursorPos(&mut pt).is_ok() && self.bounds.contains(pt.x, pt.y) {
-                    return Some(((pt.x - self.bounds.x) as f32, (pt.y - self.bounds.y) as f32));
-                }
-            }
-            return None;
-        }
+        let shadow_pad = (5.0 * self.scale).round() as i32;
+        self.sync_window_region(hit_rects, shadow_pad);
 
         let mut pt = POINT::default();
         unsafe {
@@ -250,35 +274,68 @@ impl DCompWindow {
             }
         }
         if !self.bounds.contains(pt.x, pt.y) {
-            self.set_click_through(true);
             return None;
         }
 
         let lx = (pt.x - self.bounds.x) as f32;
         let ly = (pt.y - self.bounds.y) as f32;
-        let over_island = hit_rects.iter().any(|r| r.contains(lx as i32, ly as i32));
-        self.set_click_through(!over_island);
-        if over_island {
+        if self.interactive_focus || hit_rects.iter().any(|r| r.contains(lx as i32, ly as i32)) {
             Some((lx, ly))
         } else {
             None
         }
     }
 
-    fn set_click_through(&mut self, enable: bool) {
-        if self.click_through == enable || self.interactive_focus {
+    fn sync_window_region(&mut self, rects: &[Rect], pad_px: i32) {
+        if self.interactive_focus {
+            if !self.rgn_full_window {
+                unsafe {
+                    let _ = SetWindowRgn(self.hwnd, None, false);
+                }
+                self.rgn_full_window = true;
+                self.last_rgn_rects.clear();
+            }
             return;
         }
-        self.click_through = enable;
-        unsafe {
-            let cur = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
-            let next = if enable {
-                cur | (WS_EX_TRANSPARENT.0 as isize)
-            } else {
-                cur & !(WS_EX_TRANSPARENT.0 as isize)
-            };
-            let _ = SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next);
+
+        let mut padded: Vec<Rect> = rects
+            .iter()
+            .filter(|r| r.width > 0 && r.height > 0)
+            .map(|r| {
+                let x0 = (r.x - pad_px).clamp(0, self.bounds.width);
+                let y0 = (r.y - pad_px).clamp(0, self.bounds.height);
+                let x1 = (r.right() + pad_px).clamp(0, self.bounds.width);
+                let y1 = (r.bottom() + pad_px).clamp(0, self.bounds.height);
+                Rect::new(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
+            })
+            .filter(|r| r.width > 0 && r.height > 0)
+            .collect();
+
+        if padded.is_empty() {
+            padded.clear();
         }
+        if !self.rgn_full_window && self.last_rgn_rects == padded {
+            return;
+        }
+
+        unsafe {
+            let accum: HRGN = CreateRectRgn(0, 0, 0, 0);
+            if !accum.0.is_null() {
+                for r in &padded {
+                    let piece = CreateRectRgn(r.x, r.y, r.right(), r.bottom());
+                    if !piece.0.is_null() {
+                        let _ = CombineRgn(Some(accum), Some(accum), Some(piece), RGN_OR);
+                        let _ = DeleteObject(piece.into());
+                    }
+                }
+                // Win32 takes ownership of `accum` upon success.
+                if SetWindowRgn(self.hwnd, Some(accum), false) == 0 {
+                    let _ = DeleteObject(accum.into());
+                }
+            }
+        }
+        self.last_rgn_rects = padded;
+        self.rgn_full_window = false;
     }
 }
 
@@ -417,7 +474,42 @@ unsafe extern "system" fn overlay_wnd_proc(
             });
             LRESULT(0)
         }
+        WM_MOUSEACTIVATE => {
+            let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+            if (ex & (WS_EX_NOACTIVATE.0 as isize)) != 0 {
+                LRESULT(3) // MA_NOACTIVATE
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+        }
         WM_NCHITTEST => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::GetWindowRgnBox;
+
+    #[test]
+    fn hidden_overlay_restricts_win32_region_to_capsules() {
+        let mut popup = DCompWindow::create_popup(Rect::new(0, 0, 800, 420), 1.0)
+            .expect("create hidden popup");
+        let mut box_rc = RECT::default();
+        let kind = unsafe { GetWindowRgnBox(popup.hwnd, &mut box_rc) };
+        assert_eq!(box_rc.right - box_rc.left, 0);
+        assert_eq!(box_rc.bottom - box_rc.top, 0);
+        assert_ne!(kind.0, 0);
+
+        popup.sync_window_region(&[Rect::new(14, 9, 200, 34), Rect::new(550, 9, 230, 34)], 5);
+        unsafe {
+            let _ = GetWindowRgnBox(popup.hwnd, &mut box_rc);
+        }
+        assert_eq!(box_rc.left, 9);
+        assert_eq!(box_rc.top, 4);
+        assert_eq!(box_rc.right, 785);
+        assert_eq!(box_rc.bottom, 48);
     }
 }

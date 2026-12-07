@@ -546,6 +546,7 @@ fn run_desktop(shell_mode: bool, config_path: Option<std::path::PathBuf>) {
                     if !inside {
                         star_menu_open = false;
                         ctrl_center_open = false;
+                        launcher.set_open(false, &mut overlay);
                         overlay.close_desktop_context_menu();
                     }
                 }
@@ -680,9 +681,13 @@ fn run_desktop(shell_mode: bool, config_path: Option<std::path::PathBuf>) {
                     wm.handle(WmCommand::SwitchSpaceOnMonitor(mid, s));
                 }
                 BarAction::ToggleIslandCollapseOrPin => {
-                    island_expanded_pinned = false;
-                    widget_picker_open = false;
-                    overlay.force_collapse_island();
+                    if island_expanded_pinned || overlay.is_center_expanded() {
+                        island_expanded_pinned = false;
+                        widget_picker_open = false;
+                        overlay.force_collapse_island();
+                    } else {
+                        island_expanded_pinned = true;
+                    }
                 }
                 BarAction::CloseIsland => {
                     island_expanded_pinned = false;
@@ -848,7 +853,7 @@ fn run_desktop(shell_mode: bool, config_path: Option<std::path::PathBuf>) {
         }
 
         set_popup_menu_active(
-            star_menu_open || ctrl_center_open || overlay.is_context_menu_open(),
+            launcher.open || star_menu_open || ctrl_center_open || overlay.is_context_menu_open(),
         );
 
         let (greeting, finished_exit) = compute_greeting_state(
@@ -965,6 +970,9 @@ fn execute_palette_selection(
             }
             BuiltInCommand::ToggleFocusedFloating => {
                 wm.handle(WmCommand::ToggleFocusedFloating);
+            }
+            BuiltInCommand::ToggleFullscreen => {
+                wm.handle(WmCommand::ToggleFullscreen);
             }
             BuiltInCommand::LaunchTerminal => {
                 wm.handle(WmCommand::ExpectWindowOnCursorMonitor);
@@ -1162,6 +1170,7 @@ fn build_hotkey_bindings(config: &MainframeConfig) -> Vec<HotkeyBinding> {
         (&config.hotkeys.toggle_profile, HotkeyAction::ToggleProfile),
         (&config.hotkeys.toggle_layout_mode, HotkeyAction::ToggleLayoutMode),
         (&config.hotkeys.toggle_window_floating, HotkeyAction::ToggleWindowFloating),
+        (&config.hotkeys.toggle_fullscreen, HotkeyAction::ToggleFullscreen),
         (&config.hotkeys.toggle_link_monitors, HotkeyAction::ToggleLinkMonitors),
         (&config.hotkeys.focus_left, HotkeyAction::Focus(Direction::Left)),
         (&config.hotkeys.focus_right, HotkeyAction::Focus(Direction::Right)),
@@ -1234,6 +1243,9 @@ fn handle_hotkey_action(
         }
         HotkeyAction::ToggleWindowFloating => {
             wm.handle(WmCommand::ToggleFocusedFloating);
+        }
+        HotkeyAction::ToggleFullscreen => {
+            wm.handle(WmCommand::ToggleFullscreen);
         }
         HotkeyAction::ToggleLinkMonitors => {
             wm.handle(WmCommand::ToggleLinkMonitors);
