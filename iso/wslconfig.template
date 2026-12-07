@@ -1,0 +1,10 @@
+[wsl2]
+networkingMode=mirrored
+dnsTunneling=true
+autoProxy=true
+guiApplications=true
+autoMemoryReclaim=gradual
+sparseVhd=true
+
+[experimental]
+hostAddressLoopback=true

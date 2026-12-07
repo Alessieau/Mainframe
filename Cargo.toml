@@ -1,0 +1,91 @@
+[workspace]
+members = [
+    ".",
+    "crates/mainframe-core",
+    "crates/mainframe-wm",
+    "crates/mainframe-sys",
+    "crates/mainframe-render",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["Mainframe Contributors"]
+license = "MIT"
+description = "Hybrid bare-metal + Linux/Cloud desktop shell & liquid GPU compositor for Windows 11"
+
+[workspace.dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+clap = { version = "4.6", features = ["derive"] }
+glyphon = "0.12"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+pollster = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "1.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+wgpu = { version = "30.0", default-features = false, features = ["std", "dx12", "wgsl"] }
+windows = { version = "0.101", features = [
+    "Foundation",
+    "Media_Control",
+    "Storage_Streams",
+    "Win32_Devices_Properties",
+    "Win32_Foundation",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Shutdown",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[package]
+name = "mainframe"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description.workspace = true
+
+[dependencies]
+clap.workspace = true
+mainframe-core = { path = "crates/mainframe-core" }
+mainframe-render = { path = "crates/mainframe-render" }
+mainframe-sys = { path = "crates/mainframe-sys" }
+mainframe-wm = { path = "crates/mainframe-wm" }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+windows.workspace = true
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = "debuginfo"

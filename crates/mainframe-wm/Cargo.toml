@@ -1,0 +1,10 @@
+[package]
+name = "mainframe-wm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mainframe-core = { path = "../mainframe-core" }
+tracing.workspace = true
+windows.workspace = true

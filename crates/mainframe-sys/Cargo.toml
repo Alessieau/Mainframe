@@ -1,0 +1,12 @@
+[package]
+name = "mainframe-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+image.workspace = true
+mainframe-core = { path = "../mainframe-core" }
+serde_json.workspace = true
+tracing.workspace = true
+windows.workspace = true
